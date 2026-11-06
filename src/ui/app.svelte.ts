@@ -170,7 +170,7 @@ export class AppState {
     if (!this.activeTimer) {
       this.activeTimer = setInterval(() => {
         if (document.visibilityState === 'visible' && this.conn === 'open') void this.refreshActive()
-      }, 15_000)
+      }, 10_000)
     }
   }
 

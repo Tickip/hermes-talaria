@@ -29,13 +29,19 @@
   let content: HTMLDivElement
   let pinned = $state(true)
   let unseen = $state(0)
-  let windowSize = $state(PAGE)
+  // First rendered row. It only ever moves *up* (loading older rows); new rows
+  // are appended. Dropping rows from the top would shift the content and the
+  // browser's scroll correction would look like a user scroll.
+  let start = $state(-1)
   let lastTop = 0
+  let lastUserInput = 0
   let seenCount = 0
   const anchorSupported = typeof CSS !== 'undefined' && CSS.supports?.('overflow-anchor', 'auto')
 
-  const start = $derived(Math.max(0, items.length - windowSize))
-  const visible = $derived(items.slice(start))
+  $effect.pre(() => {
+    if (start === -1 && !loading && items.length) start = Math.max(0, items.length - PAGE)
+  })
+  const visible = $derived(items.slice(Math.max(0, start)))
 
   function distanceFromBottom() {
     return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
@@ -50,8 +56,12 @@
   export function pin() {
     pinned = true
     unseen = 0
-    windowSize = Math.max(PAGE, Math.min(windowSize, items.length))
     toBottom()
+  }
+
+  /** Only a gesture can unpin: programmatic and layout-driven scrolls never do. */
+  function noteInput() {
+    lastUserInput = Date.now()
   }
 
   function onScroll() {
@@ -59,8 +69,8 @@
     if (distanceFromBottom() <= PIN_SLOP) {
       pinned = true
       unseen = 0
-    } else if (top < lastTop - 1) {
-      // Only a move *up* unpins. Content growing below never does.
+    } else if (top < lastTop - 1 && Date.now() - lastUserInput < 1500) {
+      // Only the user moving *up* unpins. Content growing below never does.
       pinned = false
     }
     lastTop = top
@@ -73,7 +83,7 @@
     loadingOlder = true
     const prevHeight = scroller.scrollHeight
     const prevTop = scroller.scrollTop
-    windowSize += PAGE
+    start = Math.max(0, start - PAGE)
     await tick()
     if (!anchorSupported) scroller.scrollTop = prevTop + (scroller.scrollHeight - prevHeight)
     lastTop = scroller.scrollTop
@@ -107,7 +117,21 @@
   })
 </script>
 
-<div class="scroller" bind:this={scroller} onscroll={onScroll} data-testid="transcript">
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<div
+  class="scroller"
+  bind:this={scroller}
+  onscroll={onScroll}
+  onwheel={noteInput}
+  ontouchstart={noteInput}
+  ontouchmove={noteInput}
+  onpointerdown={noteInput}
+  onkeydown={noteInput}
+  role="log"
+  aria-label="Conversation"
+  tabindex="-1"
+  data-testid="transcript"
+>
   <div class="content" bind:this={content}>
     {#if start > 0}
       <div class="older">Loading earlier messages…</div>

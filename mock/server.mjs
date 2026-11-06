@@ -170,6 +170,8 @@ async function runTurn(s, text, { streamOpts } = {}) {
       reply = 'Okay — I did **not** run it.'
     } else {
       emit(s, 'tool.complete', { tool_id: 'tc1', name: 'terminal', summary: 'build ok', result_text: 'make: Nothing to be done.', duration_s: 1.4 })
+      addMessage(s, { role: 'assistant', text: 'I need to run a command for this. ' })
+      addMessage(s, { role: 'tool', name: 'terminal', context: 'rm -rf ./build && make', tool_call_id: 'tc1' })
       reply = `Approved (${res.choice}). The build finished.`
     }
   } else if (lower.startsWith('clarify')) {
