@@ -1,0 +1,522 @@
+/**
+ * Application state and the glue between the Hermes gateway and the UI.
+ */
+import {
+  AuthRequiredError,
+  checkAuth,
+  gatewayUrl,
+  listProviders,
+  logout as apiLogout,
+  passwordLogin,
+  type AuthProvider,
+} from '../core/api'
+import { Gateway, RpcError, type ConnectionState, type GatewayEvent, type ServerRequest } from '../core/rpc'
+import {
+  addUserMessage,
+  applyEvent,
+  emptyTranscript,
+  fromHistory,
+  reconcile,
+  type HistoryMessage,
+  type Transcript,
+} from '../core/transcript'
+import {
+  promptFromPendingApproval,
+  promptFromRequest,
+  upsertPrompt,
+  type Prompt,
+} from '../core/prompts'
+
+export interface SessionRow {
+  id: string
+  title: string
+  preview: string
+  startedAt: number
+  messageCount: number
+  source: string
+}
+
+export interface LiveSession {
+  id: string
+  sessionKey: string
+  status: string
+  title: string
+  lastActive: number
+}
+
+export interface ChatState {
+  storedId: string | null
+  liveId: string | null
+  title: string
+  transcript: Transcript
+  loading: boolean
+  error: string
+}
+
+export interface OutgoingImage {
+  name: string
+  base64: string
+  previewUrl: string
+}
+
+interface JoinResult {
+  session_id: string
+  stored_session_id?: string | null
+  session_key?: string | null
+  messages?: HistoryMessage[]
+  running?: boolean | null
+  status?: string | null
+  info?: { title?: string }
+  inflight?: { assistant?: string; streaming?: boolean } | null
+  open_requests?: { id: string; method: string; params: Record<string, unknown> }[] | null
+  pending_approval?: Record<string, unknown> | null
+}
+
+const SETTINGS_KEY = 'talaria.settings'
+
+function loadSettings() {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY)
+    if (raw) return { showThinking: true, showTools: true, ...JSON.parse(raw) }
+  } catch {
+    /* storage unavailable */
+  }
+  return { showThinking: true, showTools: true }
+}
+
+function parseRoute(hash: string): { view: 'list' } | { view: 'chat'; storedId: string | null } {
+  const m = hash.match(/^#\/s\/(.+)$/)
+  if (m) return { view: 'chat', storedId: decodeURIComponent(m[1]) }
+  if (hash === '#/new') return { view: 'chat', storedId: null }
+  return { view: 'list' }
+}
+
+export class AppState {
+  auth = $state<'checking' | 'signed-in' | 'signed-out' | 'error'>('checking')
+  authError = $state('')
+  providers = $state<AuthProvider[]>([])
+  conn = $state<ConnectionState>('idle')
+  sessions = $state<SessionRow[]>([])
+  sessionsLoaded = $state(false)
+  sessionsError = $state('')
+  live = $state<Record<string, LiveSession>>({})
+  route = $state<{ view: 'list' } | { view: 'chat'; storedId: string | null }>(parseRoute(location.hash))
+  chat = $state<ChatState | null>(null)
+  prompts = $state<Prompt[]>([])
+  settings = $state(loadSettings())
+  toast = $state('')
+
+  readonly gw: Gateway
+  private activeTimer: ReturnType<typeof setInterval> | null = null
+  private refreshSessionsTimer: ReturnType<typeof setTimeout> | null = null
+  private lastRejoin = 0
+  private joinSeq = 0
+
+  constructor() {
+    this.gw = new Gateway({ url: gatewayUrl, isAuthError: (e) => e instanceof AuthRequiredError })
+    this.gw.onState((s) => {
+      this.conn = s
+      if (s === 'auth-required') this.auth = 'signed-out'
+    })
+    this.gw.onOpen(() => void this.onConnected())
+    this.gw.onEvent((e) => this.onEvent(e))
+    this.gw.onServerRequest((r) => this.onServerRequest(r))
+    addEventListener('hashchange', () => this.onRoute())
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') this.onForeground()
+    })
+    addEventListener('online', () => this.onForeground())
+  }
+
+  // ── auth ────────────────────────────────────────────────────────────
+
+  async init() {
+    try {
+      const state = await checkAuth()
+      if (state === 'signed-in') this.signedIn()
+      else await this.showLogin()
+    } catch (e) {
+      this.auth = 'error'
+      this.authError = (e as Error).message || 'Cannot reach Hermes'
+    }
+  }
+
+  private async showLogin() {
+    this.auth = 'signed-out'
+    try {
+      this.providers = (await listProviders()).filter((p) => p.supports_password)
+    } catch (e) {
+      this.authError = (e as Error).message
+    }
+  }
+
+  async login(provider: string, username: string, password: string) {
+    this.authError = ''
+    await passwordLogin(provider, username, password)
+    this.signedIn()
+  }
+
+  async logout() {
+    this.gw.stop()
+    await apiLogout()
+    this.chat = null
+    this.prompts = []
+    await this.showLogin()
+  }
+
+  private signedIn() {
+    this.auth = 'signed-in'
+    this.gw.start()
+    if (!this.activeTimer) {
+      this.activeTimer = setInterval(() => {
+        if (document.visibilityState === 'visible' && this.conn === 'open') void this.refreshActive()
+      }, 15_000)
+    }
+  }
+
+  // ── connection lifecycle ───────────────────────────────────────────
+
+  private async onConnected() {
+    await Promise.all([this.refreshSessions(), this.refreshActive()])
+    this.onRoute()
+    if (this.chat && (this.chat.storedId || this.chat.liveId)) void this.join(true)
+  }
+
+  /** Returning to the app: reconnect if needed and re-fetch anything asked meanwhile. */
+  onForeground() {
+    if (this.auth !== 'signed-in') return
+    if (this.conn !== 'open') {
+      this.gw.start()
+      return
+    }
+    void this.refreshActive()
+    void this.refreshSessions()
+    if (this.chat && (this.chat.liveId || this.chat.storedId)) void this.join(true)
+  }
+
+  // ── routing ─────────────────────────────────────────────────────────
+
+  private onRoute() {
+    const route = parseRoute(location.hash)
+    this.route = route
+    if (route.view === 'chat') {
+      const same = this.chat && (route.storedId === null ? this.chat.storedId === null : this.chat.storedId === route.storedId)
+      if (!same) this.openChat(route.storedId)
+    }
+  }
+
+  navigate(hash: string) {
+    if (location.hash === hash) this.onRoute()
+    else location.hash = hash
+  }
+
+  private openChat(storedId: string | null) {
+    const row = storedId ? this.sessions.find((s) => s.id === storedId) : undefined
+    this.chat = {
+      storedId,
+      liveId: null,
+      title: row?.title || (storedId ? '' : 'New chat'),
+      transcript: emptyTranscript(),
+      loading: storedId !== null,
+      error: '',
+    }
+    if (storedId && this.conn === 'open') void this.join(false)
+  }
+
+  // ── sessions ────────────────────────────────────────────────────────
+
+  async refreshSessions() {
+    if (this.conn !== 'open') return
+    try {
+      const res = await this.gw.request<{ sessions: Record<string, unknown>[] }>('session.list', { limit: 500 })
+      this.sessions = (res.sessions ?? []).map((r) => ({
+        id: String(r.id),
+        title: String(r.title || ''),
+        preview: String(r.preview || ''),
+        startedAt: Number(r.started_at || 0),
+        messageCount: Number(r.message_count || 0),
+        source: String(r.source || ''),
+      }))
+      this.sessionsError = ''
+    } catch (e) {
+      this.sessionsError = (e as Error).message
+    } finally {
+      this.sessionsLoaded = true
+    }
+  }
+
+  private scheduleSessionsRefresh() {
+    if (this.refreshSessionsTimer) clearTimeout(this.refreshSessionsTimer)
+    this.refreshSessionsTimer = setTimeout(() => {
+      this.refreshSessionsTimer = null
+      void this.refreshSessions()
+      void this.refreshActive()
+    }, 600)
+  }
+
+  async refreshActive() {
+    if (this.conn !== 'open') return
+    try {
+      const res = await this.gw.request<{ sessions: Record<string, unknown>[] }>('session.active_list', {})
+      const map: Record<string, LiveSession> = {}
+      for (const r of res.sessions ?? []) {
+        const key = String(r.session_key || r.id)
+        map[key] = {
+          id: String(r.id),
+          sessionKey: key,
+          status: String(r.status || 'idle'),
+          title: String(r.title || ''),
+          lastActive: Number(r.last_active || 0),
+        }
+      }
+      this.live = map
+      this.checkWaitingWithoutCard()
+    } catch {
+      /* transient */
+    }
+  }
+
+  /** Live state for a stored session id, if it is running in this Hermes process. */
+  liveFor(storedId: string | null | undefined): LiveSession | undefined {
+    if (!storedId) return undefined
+    return this.live[storedId] ?? Object.values(this.live).find((l) => l.id === storedId)
+  }
+
+  /** Sessions with an unanswered ask, for badges and the banner. */
+  waitingStoredIds(): string[] {
+    const ids = new Set<string>()
+    for (const l of Object.values(this.live)) if (l.status === 'waiting') ids.add(l.sessionKey)
+    for (const p of this.prompts) {
+      const l = Object.values(this.live).find((x) => x.id === p.sessionId)
+      ids.add(l?.sessionKey ?? p.sessionId)
+    }
+    return [...ids]
+  }
+
+  /**
+   * The relay bug this app exists to avoid: Hermes says the open session is
+   * waiting on the user, but no card is on screen. Re-join to fetch the ask.
+   */
+  private checkWaitingWithoutCard() {
+    const chat = this.chat
+    if (!chat?.storedId && !chat?.liveId) return
+    const l = this.liveFor(chat.storedId) ?? Object.values(this.live).find((x) => x.id === chat.liveId)
+    if (!l || l.status !== 'waiting') return
+    if (this.prompts.some((p) => p.sessionId === l.id)) return
+    if (Date.now() - this.lastRejoin < 4000) return
+    void this.join(true)
+  }
+
+  // ── joining a session ──────────────────────────────────────────────
+
+  /**
+   * Attach this device to the session: `session.activate` for a live one
+   * (joins without displacing the desktop), `session.resume` otherwise. The
+   * reply carries the transcript and every ask still waiting.
+   */
+  async join(quiet: boolean) {
+    const chat = this.chat
+    if (!chat || this.conn !== 'open') return
+    const seq = ++this.joinSeq
+    this.lastRejoin = Date.now()
+    if (!quiet) chat.loading = true
+    try {
+      if (!quiet || Object.keys(this.live).length === 0) await this.refreshActive()
+      const live = this.liveFor(chat.storedId) ?? (chat.liveId ? Object.values(this.live).find((l) => l.id === chat.liveId) : undefined)
+      let res: JoinResult
+      if (live) {
+        res = await this.gw.request<JoinResult>('session.activate', { session_id: live.id })
+      } else if (chat.storedId) {
+        res = await this.gw.request<JoinResult>('session.resume', { session_id: chat.storedId })
+      } else return
+      if (seq !== this.joinSeq || this.chat !== chat) return
+      this.applySnapshot(chat, res)
+    } catch (e) {
+      if (seq !== this.joinSeq || this.chat !== chat) return
+      if (!quiet) chat.error = (e as Error).message || 'Could not open this chat'
+    } finally {
+      if (seq === this.joinSeq && this.chat === chat) chat.loading = false
+    }
+  }
+
+  private applySnapshot(chat: ChatState, res: JoinResult) {
+    chat.liveId = res.session_id
+    if (res.stored_session_id && !chat.storedId) chat.storedId = res.stored_session_id
+    if (res.info?.title) chat.title = res.info.title
+    chat.error = ''
+    const t = chat.transcript
+    const running = !!res.running
+    // Keep the live streaming row while a turn is in flight; the server's
+    // history only has finished messages.
+    const streamingTail = t.items.filter((i) => i.kind === 'assistant' && i.streaming)
+    let fresh = fromHistory(res.messages ?? [])
+    if (running && res.inflight?.assistant && streamingTail.length === 0) {
+      fresh = [...fresh, { kind: 'assistant', id: `inflight-${res.session_id}`, text: res.inflight.assistant, reasoning: '', streaming: true }]
+    }
+    const settledCount = t.items.length - (running ? streamingTail.length : 0)
+    t.items = running && streamingTail.length
+      ? [...reconcile(t.items.slice(0, settledCount), fresh), ...streamingTail]
+      : reconcile(t.items, fresh)
+    t.running = running
+    if (!running) t.status = ''
+
+    // The snapshot is authoritative: asks answered elsewhere while we were away disappear.
+    let prompts = res.open_requests
+      ? this.prompts.filter((p) => p.sessionId !== res.session_id)
+      : this.prompts.filter((p) => !(p.sessionId === res.session_id && p.kind === 'approval' && p.legacy))
+    const open = res.open_requests ?? []
+    for (const r of open) {
+      const prompt = promptFromRequest({ id: r.id, method: r.method, params: { session_id: res.session_id, ...r.params } })
+      if (prompt) prompts = upsertPrompt(prompts, prompt)
+    }
+    if (!open.some((r) => r.method === 'approval') && res.pending_approval) {
+      prompts = upsertPrompt(prompts, promptFromPendingApproval(res.session_id, res.pending_approval))
+    }
+    this.prompts = prompts
+  }
+
+  private async refreshHistory(chat: ChatState) {
+    if (!chat.liveId) return
+    try {
+      const res = await this.gw.request<{ messages: HistoryMessage[] }>('session.history', { session_id: chat.liveId })
+      if (this.chat !== chat || chat.transcript.running) return
+      chat.transcript.items = reconcile(chat.transcript.items, fromHistory(res.messages ?? []))
+    } catch {
+      /* keep the live view */
+    }
+  }
+
+  // ── events ─────────────────────────────────────────────────────────
+
+  private onEvent(ev: GatewayEvent) {
+    const p = (ev.payload ?? {}) as Record<string, unknown>
+    switch (ev.type) {
+      case 'request.cancel':
+        this.prompts = this.prompts.filter((x) => x.id !== p.id)
+        return
+      case 'approval.cancelled':
+        this.prompts = this.prompts.filter((x) => !(x.kind === 'approval' && x.sessionId === ev.session_id))
+        return
+      case 'sessions.changed':
+        this.scheduleSessionsRefresh()
+        return
+      case 'session.title': {
+        const title = typeof p.title === 'string' ? p.title : ''
+        if (title && this.chat && ev.session_id === this.chat.liveId) this.chat.title = title
+        this.scheduleSessionsRefresh()
+        return
+      }
+    }
+    const chat = this.chat
+    if (chat && ev.session_id && ev.session_id === chat.liveId) {
+      const { needsSnapshot } = applyEvent(chat.transcript, ev)
+      if (needsSnapshot) {
+        this.prompts = this.prompts.filter((x) => x.sessionId !== chat.liveId || x.kind !== 'approval' || !x.legacy)
+        void this.refreshHistory(chat)
+        this.scheduleSessionsRefresh()
+      }
+    } else if (ev.type === 'message.start' || ev.type === 'message.complete') {
+      this.scheduleSessionsRefresh()
+    }
+  }
+
+  private onServerRequest(req: ServerRequest) {
+    const prompt = promptFromRequest(req)
+    if (!prompt) return // not ours to answer (desktop-window bridges); another client will
+    this.prompts = upsertPrompt(this.prompts, prompt)
+    try {
+      navigator.vibrate?.(80)
+    } catch {
+      /* unsupported */
+    }
+    void this.refreshActive()
+  }
+
+  // ── answering asks ─────────────────────────────────────────────────
+
+  answer(prompt: Prompt, result: Record<string, unknown>) {
+    try {
+      if (prompt.kind === 'approval' && prompt.legacy) {
+        void this.gw
+          .request('approval.respond', { session_id: prompt.sessionId, choice: result.choice })
+          .catch((e) => this.flash((e as Error).message))
+      } else {
+        this.gw.respond(prompt.id, result)
+      }
+      this.prompts = this.prompts.filter((p) => p.id !== prompt.id)
+    } catch (e) {
+      this.flash(e instanceof RpcError ? 'Not connected. Your answer was not sent — try again.' : (e as Error).message)
+    }
+  }
+
+  // ── sending ────────────────────────────────────────────────────────
+
+  async send(text: string, images: OutgoingImage[]) {
+    const chat = this.chat
+    if (!chat) return
+    const body = text.trim()
+    if (!body && images.length === 0) return
+    if (this.conn !== 'open') {
+      this.flash('Not connected yet')
+      throw new Error('offline')
+    }
+    if (!chat.liveId) {
+      if (chat.storedId) await this.join(false)
+      else {
+        const res = await this.gw.request<{ session_id: string; stored_session_id: string }>('session.create', {})
+        chat.liveId = res.session_id
+        chat.storedId = res.stored_session_id
+        history.replaceState(null, '', `#/s/${encodeURIComponent(res.stored_session_id)}`)
+        this.route = { view: 'chat', storedId: res.stored_session_id }
+      }
+    }
+    const sid = chat.liveId
+    if (!sid) throw new Error('Could not open the chat')
+    for (const img of images) {
+      const r = await this.gw.request<{ attached?: boolean; message?: string }>('image.attach_bytes', {
+        session_id: sid,
+        content_base64: img.base64,
+        filename: img.name,
+      })
+      if (r && r.attached === false) throw new Error(r.message || `Could not attach ${img.name}`)
+    }
+    addUserMessage(chat.transcript, body, images.map((i) => i.previewUrl))
+    try {
+      await this.gw.request('prompt.submit', { session_id: sid, text: body || ' ' })
+    } catch (e) {
+      chat.transcript.running = false
+      chat.transcript.items.push({ kind: 'notice', id: `err-${Date.now()}`, text: (e as Error).message, level: 'error' })
+    }
+    this.scheduleSessionsRefresh()
+  }
+
+  async interrupt() {
+    const sid = this.chat?.liveId
+    if (!sid) return
+    try {
+      await this.gw.request('session.interrupt', { session_id: sid })
+    } catch (e) {
+      this.flash((e as Error).message)
+    }
+  }
+
+  // ── misc ───────────────────────────────────────────────────────────
+
+  setSetting(key: 'showThinking' | 'showTools', value: boolean) {
+    this.settings[key] = value
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.settings))
+    } catch {
+      /* storage unavailable */
+    }
+  }
+
+  private toastTimer: ReturnType<typeof setTimeout> | null = null
+  flash(msg: string) {
+    this.toast = msg
+    if (this.toastTimer) clearTimeout(this.toastTimer)
+    this.toastTimer = setTimeout(() => (this.toast = ''), 3500)
+  }
+}
+
+export const app = new AppState()

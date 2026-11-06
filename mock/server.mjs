@@ -1,0 +1,477 @@
+#!/usr/bin/env node
+/**
+ * Mock Hermes dashboard + tui_gateway for development and end-to-end tests.
+ *
+ * Speaks the same wire protocol Talaria uses against real Hermes:
+ *   POST /auth/password-login, GET /api/auth/me, POST /api/auth/ws-ticket,
+ *   GET /api/files/read|download, GET /api/media, WS /api/ws (newline JSON-RPC).
+ * Serves the built app at /dashboard-plugins/talaria/app/ like the real plugin route.
+ *
+ * Login: hermes / hermes
+ *
+ * Messages that trigger scripted agent behaviour:
+ *   "approve …"  → asks for approval of a shell command
+ *   "clarify …"  → asks a multiple-choice question
+ *   "sudo …"     → asks for a sudo password
+ *   "file …"     → replies with MEDIA: files (markdown, html, image)
+ *   "long …"     → streams a long markdown reply with code
+ *   anything else → short echo with a code block
+ *
+ * Test hooks (POST): /__mock/reset, /__mock/drop, /__mock/ask, /__mock/stream, /__mock/seed
+ */
+import http from 'node:http'
+import { readFileSync, existsSync, statSync } from 'node:fs'
+import { extname, join, normalize, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { randomBytes } from 'node:crypto'
+import { WebSocketServer } from 'ws'
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+const PORT = Number(process.env.PORT || argValue('--port') || 9119)
+const APP_DIR = [join(root, 'release/talaria/dashboard/app'), join(root, 'dist/app')].find((d) => existsSync(join(d, 'index.html')))
+
+function argValue(name) {
+  const i = process.argv.indexOf(name)
+  return i >= 0 ? process.argv[i + 1] : undefined
+}
+
+const TYPES = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png' }
+
+const PNG_1PX = 'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAQUlEQVR4nO3PQQ0AIBDAsANPCMG/qJPAZ+oUZM+0j/V0wMwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD8bgFOBQJBIhCK5wAAAABJRU5ErkJggg=='
+const FILES = {
+  '/home/hermes/out/report.md': { mime: 'text/markdown', data: Buffer.from('# Weekly report\n\n- Uptime: **99.9%**\n- Jobs run: 42\n\n```python\nprint("hello from the report")\n```\n') },
+  '/home/hermes/out/page.html': { mime: 'text/html', data: Buffer.from('<!doctype html><html><body style="font-family:sans-serif"><h1>Generated page</h1><p id="p">Static content.</p><script>document.getElementById("p").textContent="Scripts ran."</script></body></html>') },
+  '/home/hermes/out/chart.png': { mime: 'image/png', data: Buffer.from(PNG_1PX, 'base64') },
+}
+
+// ── state ───────────────────────────────────────────────────────────────
+let state
+function reset() {
+  state = {
+    authed: new Set(),
+    tickets: new Set(),
+    sessions: new Map(), // storedId → session
+    live: new Map(), // liveId → session
+    sockets: new Set(),
+    answers: [],
+    attachments: [],
+    seq: 0,
+  }
+  const s = newSession('Welcome to the mock', [
+    { role: 'user', text: 'Hi Hermes' },
+    { role: 'assistant', text: 'Hello! This is the **mock** Hermes. Try sending `approve`, `clarify`, `sudo`, `file` or `long`.' },
+  ])
+  s.startedAt = now() - 3600
+}
+const now = () => Date.now() / 1000
+const rid = (p) => `${p}${randomBytes(5).toString('hex')}`
+
+function newSession(title, messages = []) {
+  const storedId = rid('20261106_')
+  const s = { storedId, liveId: null, title, messages: [], running: false, status: 'idle', open: new Map(), sockets: new Set(), startedAt: now(), lastActive: now(), inflight: '', pendingImages: [] }
+  for (const m of messages) addMessage(s, m)
+  state.sessions.set(storedId, s)
+  return s
+}
+
+function addMessage(s, m) {
+  state.seq += 1
+  s.messages.push({ row_id: state.seq, timestamp: now(), ...m })
+  s.lastActive = now()
+}
+
+function goLive(s) {
+  if (!s.liveId) {
+    s.liveId = rid('sid-')
+    state.live.set(s.liveId, s)
+  }
+  return s
+}
+
+// ── wire helpers ────────────────────────────────────────────────────────
+function send(ws, frame) {
+  if (ws.readyState === 1) ws.send(JSON.stringify(frame) + '\n')
+}
+function emit(s, type, payload) {
+  const params = { type, session_id: s.liveId, ...(payload ? { payload } : {}) }
+  for (const ws of s.sockets) send(ws, { jsonrpc: '2.0', method: 'event', params })
+}
+function broadcast(type, payload = {}) {
+  for (const ws of state.sockets) send(ws, { jsonrpc: '2.0', method: 'event', params: { type, session_id: '', payload } })
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+/** Server→client request fanned out to every attached client; first answer wins. */
+function ask(s, method, params) {
+  goLive(s)
+  const id = rid('srq-')
+  return new Promise((resolve) => {
+    const req = { id, method, params: { session_id: s.liveId, ...params }, resolve }
+    s.open.set(id, req)
+    s.status = 'waiting'
+    for (const ws of s.sockets) if (ws.serverRequests) send(ws, { jsonrpc: '2.0', id, method, params: req.params })
+  })
+}
+
+function settle(s, id, result) {
+  const req = s.open.get(id)
+  if (!req) return false
+  s.open.delete(id)
+  s.status = s.running ? 'working' : 'idle'
+  emit(s, 'request.cancel', { id, method: req.method, reason: 'resolved' })
+  state.answers.push({ method: req.method, result })
+  req.resolve(result)
+  return true
+}
+
+function snapshot(s) {
+  return {
+    session_id: s.liveId,
+    stored_session_id: s.storedId,
+    session_key: s.storedId,
+    message_count: s.messages.length,
+    messages: s.messages,
+    running: s.running,
+    status: s.status,
+    info: { title: s.title, model: 'mock-model' },
+    inflight: s.running ? { assistant: s.inflight, streaming: true } : null,
+    open_requests: [...s.open.values()].map((r) => ({ id: r.id, method: r.method, params: r.params })),
+  }
+}
+
+// ── scripted agent ──────────────────────────────────────────────────────
+async function stream(s, text, { chunk = 6, interval = 25 } = {}) {
+  for (let i = 0; i < text.length; i += chunk) {
+    const piece = text.slice(i, i + chunk)
+    s.inflight += piece
+    emit(s, 'message.delta', { text: piece })
+    await sleep(interval)
+  }
+}
+
+async function runTurn(s, text, { streamOpts } = {}) {
+  s.running = true
+  s.status = 'working'
+  s.inflight = ''
+  emit(s, 'message.start', {})
+  broadcast('sessions.changed', {})
+  const lower = text.toLowerCase()
+  let reply
+  emit(s, 'reasoning.delta', { text: 'Considering the request. ' })
+  await sleep(40)
+  emit(s, 'reasoning.delta', { text: 'Choosing an approach.' })
+
+  if (lower.startsWith('approve')) {
+    await stream(s, 'I need to run a command for this. ')
+    emit(s, 'tool.start', { tool_id: 'tc1', name: 'terminal', context: 'rm -rf ./build && make', args: { command: 'rm -rf ./build && make' } })
+    const res = await ask(s, 'approval', { command: 'rm -rf ./build && make', description: 'Recursive delete in the project folder', choices: ['once', 'session', 'always', 'deny'] })
+    if (res.choice === 'deny') {
+      emit(s, 'tool.complete', { tool_id: 'tc1', name: 'terminal', summary: 'denied', duration_s: 0.01, error: 'denied' })
+      reply = 'Okay — I did **not** run it.'
+    } else {
+      emit(s, 'tool.complete', { tool_id: 'tc1', name: 'terminal', summary: 'build ok', result_text: 'make: Nothing to be done.', duration_s: 1.4 })
+      reply = `Approved (${res.choice}). The build finished.`
+    }
+  } else if (lower.startsWith('clarify')) {
+    const res = await ask(s, 'clarify', { questions: [{ qid: 'q1', question: 'Which environment should I deploy to?', choices: ['staging', 'production'] }] })
+    reply = `Deploying to **${res.answers?.q1 ?? '?'}**.`
+  } else if (lower.startsWith('sudo')) {
+    const res = await ask(s, 'sudo', { command: 'apt-get install -y htop' })
+    reply = `Thanks — received a password of ${String(res.value || '').length} characters.`
+  } else if (lower.startsWith('file')) {
+    reply = 'Here are your files:\n\nMEDIA:/home/hermes/out/report.md\nMEDIA:/home/hermes/out/page.html\nMEDIA:/home/hermes/out/chart.png'
+  } else if (lower.startsWith('long')) {
+    reply = longReply(40)
+  } else {
+    const images = s.pendingImages.length ? ` I received ${s.pendingImages.length} image(s).` : ''
+    reply = `You said: "${text}".${images}\n\n\`\`\`js\nconsole.log(${JSON.stringify(text)})\n\`\`\``
+  }
+  s.pendingImages = []
+  await stream(s, reply, streamOpts)
+  addMessage(s, { role: 'assistant', text: reply, reasoning: 'Considering the request. Choosing an approach.' })
+  s.running = false
+  s.status = 'idle'
+  s.inflight = ''
+  emit(s, 'message.complete', { text: reply, status: 'complete' })
+  broadcast('sessions.changed', {})
+}
+
+function longReply(paragraphs) {
+  const out = ['## A long answer']
+  for (let i = 1; i <= paragraphs; i++) {
+    out.push(`Paragraph ${i}. Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.`)
+    if (i % 10 === 0) out.push('```bash\nfor i in $(seq 1 3); do echo "step $i"; done\n```')
+  }
+  return out.join('\n\n')
+}
+
+// ── JSON-RPC methods ────────────────────────────────────────────────────
+const methods = {
+  'client.capabilities': (ws, p) => {
+    ws.serverRequests = !!p.server_requests
+    return { server_requests: true }
+  },
+  'session.list': () => ({
+    sessions: [...state.sessions.values()]
+      .sort((a, b) => b.lastActive - a.lastActive)
+      .map((s) => ({ id: s.storedId, title: s.title, preview: s.messages.find((m) => m.role === 'user')?.text ?? '', started_at: s.lastActive, message_count: s.messages.length, source: 'tui' })),
+  }),
+  'session.active_list': () => ({
+    sessions: [...state.live.values()].map((s) => ({ id: s.liveId, session_key: s.storedId, status: s.status, title: s.title, last_active: s.lastActive, message_count: s.messages.length, model: 'mock', preview: '', started_at: s.startedAt, current: false })),
+  }),
+  'session.create': (ws) => {
+    const s = goLive(newSession(''))
+    s.sockets.add(ws)
+    broadcast('sessions.changed', {})
+    return { ...snapshot(s), info: { title: '' } }
+  },
+  'session.resume': (ws, p) => {
+    const s = state.sessions.get(p.session_id) ?? state.live.get(p.session_id)
+    if (!s) throw rpcError(4007, 'session not found')
+    goLive(s).sockets.add(ws)
+    return snapshot(s)
+  },
+  'session.activate': (ws, p) => {
+    const s = state.live.get(p.session_id)
+    if (!s) throw rpcError(4007, 'session no longer live; retry resume')
+    s.sockets.add(ws)
+    return snapshot(s)
+  },
+  'session.history': (ws, p) => {
+    const s = state.live.get(p.session_id)
+    if (!s) throw rpcError(4007, 'session not found')
+    return { count: s.messages.length, messages: s.messages }
+  },
+  'image.attach_bytes': (ws, p) => {
+    const s = state.live.get(p.session_id)
+    if (!s) throw rpcError(4007, 'session not found')
+    s.pendingImages.push(p.filename)
+    state.attachments.push({ filename: p.filename, bytes: Buffer.from(p.content_base64 || '', 'base64').length })
+    return { attached: true, name: p.filename }
+  },
+  'prompt.submit': (ws, p) => {
+    const s = state.live.get(p.session_id)
+    if (!s) throw rpcError(4007, 'session not found')
+    if (s.running) throw rpcError(4009, 'session busy')
+    const text = String(p.text ?? '')
+    addMessage(s, { role: 'user', text })
+    if (!s.title) s.title = text.slice(0, 40)
+    void runTurn(s, text)
+    return { status: 'accepted' }
+  },
+  'session.interrupt': (ws, p) => {
+    const s = state.live.get(p.session_id)
+    if (s) for (const id of [...s.open.keys()]) settle(s, id, { choice: 'deny' })
+    return { ok: true }
+  },
+  'approval.respond': (ws, p) => {
+    const s = state.live.get(p.session_id)
+    const req = s && [...s.open.values()].find((r) => r.method === 'approval')
+    if (!req) throw rpcError(4008, 'no pending approval')
+    settle(s, req.id, { choice: p.choice })
+    return { resolved: true }
+  },
+}
+
+function rpcError(code, message) {
+  const e = new Error(message)
+  e.code = code
+  return e
+}
+
+function onFrame(ws, frame) {
+  if (frame.method === 'gateway.ping') return send(ws, { jsonrpc: '2.0', id: frame.id, result: { ok: true } })
+  if (frame.method && frame.id !== undefined) {
+    const fn = methods[frame.method]
+    if (!fn) return send(ws, { jsonrpc: '2.0', id: frame.id, error: { code: -32601, message: `unknown method ${frame.method}` } })
+    try {
+      send(ws, { jsonrpc: '2.0', id: frame.id, result: fn(ws, frame.params ?? {}) })
+    } catch (e) {
+      send(ws, { jsonrpc: '2.0', id: frame.id, error: { code: e.code ?? -32603, message: e.message } })
+    }
+    return
+  }
+  // Response to a server→client request.
+  if (typeof frame.id === 'string' && (frame.result || frame.error)) {
+    for (const s of state.live.values()) if (settle(s, frame.id, frame.result ?? { error: frame.error })) return
+  }
+}
+
+// ── HTTP ────────────────────────────────────────────────────────────────
+function cookieAuthed(req) {
+  const m = (req.headers.cookie || '').match(/mock_session=([a-f0-9]+)/)
+  return !!(m && state.authed.has(m[1]))
+}
+
+function json(res, code, body, headers = {}) {
+  res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers })
+  res.end(JSON.stringify(body))
+}
+
+async function readBody(req) {
+  const chunks = []
+  for await (const c of req) chunks.push(c)
+  const text = Buffer.concat(chunks).toString('utf8')
+  try {
+    return text ? JSON.parse(text) : {}
+  } catch {
+    return {}
+  }
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://x')
+  const path = url.pathname
+
+  if (path === '/' ) {
+    res.writeHead(302, { Location: '/dashboard-plugins/talaria/app/index.html' })
+    return res.end()
+  }
+  if (path.startsWith('/dashboard-plugins/talaria/app/')) {
+    if (!APP_DIR) return json(res, 404, { detail: 'build the app first (npm run build)' })
+    let rel = path.slice('/dashboard-plugins/talaria/app/'.length) || 'index.html'
+    const file = normalize(join(APP_DIR, rel))
+    if (!file.startsWith(APP_DIR) || !existsSync(file) || !statSync(file).isFile()) return json(res, 404, { detail: 'File not found' })
+    res.writeHead(200, { 'Content-Type': TYPES[extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' })
+    return res.end(readFileSync(file))
+  }
+
+  // test hooks
+  if (path.startsWith('/__mock/')) {
+    const q = Object.fromEntries(url.searchParams)
+    const findSession = () => state.sessions.get(q.session) ?? [...state.sessions.values()].find((s) => s.title === q.title)
+    switch (path) {
+      case '/__mock/reset':
+        for (const ws of state.sockets) ws.terminate()
+        reset()
+        return json(res, 200, { ok: true })
+      case '/__mock/drop':
+        for (const ws of state.sockets) ws.terminate()
+        return json(res, 200, { dropped: true })
+      case '/__mock/block': // refuse new sockets until /__mock/unblock
+        state.blocked = true
+        return json(res, 200, { ok: true })
+      case '/__mock/unblock':
+        state.blocked = false
+        return json(res, 200, { ok: true })
+      case '/__mock/seed': {
+        const n = Number(q.messages || 200)
+        const msgs = []
+        for (let i = 1; i <= n / 2; i++) {
+          msgs.push({ role: 'user', text: `Question number ${i}` })
+          msgs.push({ role: 'assistant', text: `Answer number ${i}.\n\n${i % 5 === 0 ? '```py\nprint(' + i + ')\n```\n\n' : ''}Some more text to make this message a little taller than one line on a phone screen.` })
+        }
+        const s = newSession(q.title || 'Long chat', msgs)
+        broadcast('sessions.changed', {})
+        return json(res, 200, { storedId: s.storedId })
+      }
+      case '/__mock/ask': {
+        const s = findSession()
+        if (!s) return json(res, 404, { detail: 'no session' })
+        goLive(s)
+        const kind = q.kind || 'approval'
+        const params = kind === 'approval' ? { command: 'shutdown -r now', description: 'Reboot the server', choices: ['once', 'deny'] }
+          : kind === 'clarify' ? { questions: [{ qid: 'q1', question: 'Pick a color', choices: ['red', 'blue'] }] }
+          : { command: 'apt-get upgrade' }
+        void ask(s, kind, params).then((r) => {
+          addMessage(s, { role: 'assistant', text: `Answer received: ${JSON.stringify(r)}` })
+          emit(s, 'message.complete', { text: '', status: 'complete' })
+        })
+        return json(res, 200, { liveId: s.liveId })
+      }
+      case '/__mock/stream': {
+        // A turn started from another device (desktop): stream a reply into the session.
+        const s = findSession()
+        if (!s) return json(res, 404, { detail: 'no session' })
+        goLive(s)
+        const n = Number(q.paragraphs || 20)
+        addMessage(s, { role: 'user', text: q.prompt || 'Desktop question' })
+        s.running = true
+        s.status = 'working'
+        s.inflight = ''
+        emit(s, 'message.start', {})
+        const reply = longReply(n)
+        void stream(s, reply, { chunk: Number(q.chunk || 20), interval: Number(q.interval || 30) }).then(() => {
+          addMessage(s, { role: 'assistant', text: reply })
+          s.running = false
+          s.status = 'idle'
+          emit(s, 'message.complete', { text: reply, status: 'complete' })
+        })
+        return json(res, 200, { liveId: s.liveId })
+      }
+      case '/__mock/state':
+        return json(res, 200, { answers: state.answers, attachments: state.attachments, sockets: state.sockets.size })
+    }
+    return json(res, 404, {})
+  }
+
+  // auth
+  if (path === '/api/auth/providers') return json(res, 200, { providers: [{ name: 'basic', display_name: 'Password', supports_password: true }] })
+  if (path === '/auth/password-login' && req.method === 'POST') {
+    const body = await readBody(req)
+    if (body.username !== 'hermes' || body.password !== 'hermes') return json(res, 401, { detail: 'Invalid credentials' })
+    const token = randomBytes(12).toString('hex')
+    state.authed.add(token)
+    return json(res, 200, { ok: true, next: '/' }, { 'Set-Cookie': `mock_session=${token}; Path=/; HttpOnly; SameSite=Lax` })
+  }
+  if (path === '/auth/logout') {
+    res.writeHead(302, { Location: '/login', 'Set-Cookie': 'mock_session=; Path=/; Max-Age=0' })
+    return res.end()
+  }
+  if (!cookieAuthed(req)) return json(res, 401, { detail: 'Unauthorized' })
+  if (path === '/api/auth/me') return json(res, 200, { user_id: 'hermes', provider: 'basic' })
+  if (path === '/api/auth/ws-ticket' && req.method === 'POST') {
+    const t = randomBytes(16).toString('hex')
+    state.tickets.add(t)
+    return json(res, 200, { ticket: t, ttl_seconds: 30 })
+  }
+  const filePath = url.searchParams.get('path') || ''
+  const f = FILES[filePath]
+  if (path === '/api/files/read') {
+    if (!f) return json(res, 404, { detail: 'File not found' })
+    return json(res, 200, { name: filePath.split('/').pop(), path: filePath, size: f.data.length, mime_type: f.mime, data_url: `data:${f.mime};base64,${f.data.toString('base64')}` })
+  }
+  if (path === '/api/media') {
+    if (!f || !f.mime.startsWith('image/')) return json(res, 415, { detail: 'Unsupported media type' })
+    return json(res, 200, { data_url: `data:${f.mime};base64,${f.data.toString('base64')}` })
+  }
+  if (path === '/api/files/download') {
+    if (!f) return json(res, 404, { detail: 'File not found' })
+    res.writeHead(200, { 'Content-Type': f.mime, 'Content-Disposition': `attachment; filename="${filePath.split('/').pop()}"` })
+    return res.end(f.data)
+  }
+  json(res, 404, { detail: 'Not found' })
+})
+
+const wss = new WebSocketServer({ noServer: true })
+server.on('upgrade', (req, socket, head) => {
+  const url = new URL(req.url, 'http://x')
+  const ticket = url.searchParams.get('ticket')
+  if (url.pathname !== '/api/ws' || state.blocked || !ticket || !state.tickets.delete(ticket)) {
+    socket.write('HTTP/1.1 403 Forbidden\r\n\r\n')
+    return socket.destroy()
+  }
+  wss.handleUpgrade(req, socket, head, (ws) => {
+    state.sockets.add(ws)
+    send(ws, { jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', session_id: '', payload: { replay_epoch: 'mock', change_events: true } } })
+    ws.on('message', (data) => {
+      for (const line of String(data).split('\n')) {
+        if (!line.trim()) continue
+        try {
+          onFrame(ws, JSON.parse(line))
+        } catch {
+          /* ignore */
+        }
+      }
+    })
+    ws.on('close', () => {
+      state.sockets.delete(ws)
+      for (const s of state.sessions.values()) s.sockets.delete(ws)
+    })
+  })
+})
+
+reset()
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`mock Hermes on http://127.0.0.1:${PORT}/  (login hermes / hermes)${APP_DIR ? '' : '  — app not built yet'}`)
+})

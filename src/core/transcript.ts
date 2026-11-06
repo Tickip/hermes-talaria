@@ -1,0 +1,273 @@
+/**
+ * Pure transcript model: history snapshots and live gateway events → display items.
+ * No DOM, no Svelte — unit tested in tests/unit/transcript.test.ts.
+ */
+import type { GatewayEvent } from './rpc'
+
+export interface UserItem {
+  kind: 'user'
+  id: string
+  text: string
+  /** Local preview URLs of images sent from this device. */
+  images?: string[]
+}
+
+export interface AssistantItem {
+  kind: 'assistant'
+  id: string
+  text: string
+  reasoning: string
+  streaming: boolean
+}
+
+export interface ToolItem {
+  kind: 'tool'
+  id: string
+  toolId: string
+  name: string
+  context: string
+  args?: Record<string, unknown>
+  summary?: string
+  result?: string
+  status: 'running' | 'done' | 'error'
+  durationS?: number
+}
+
+export interface NoticeItem {
+  kind: 'notice'
+  id: string
+  text: string
+  level: 'info' | 'error'
+}
+
+export type Item = UserItem | AssistantItem | ToolItem | NoticeItem
+
+export interface Transcript {
+  items: Item[]
+  /** A turn is running on the server. */
+  running: boolean
+  /** Short live status from the agent ("thinking…", wait notices). */
+  status: string
+}
+
+export interface HistoryMessage {
+  role: string
+  text?: string | null
+  content?: unknown
+  row_id?: number | null
+  name?: string | null
+  context?: string | null
+  args?: Record<string, unknown> | null
+  reasoning?: string | null
+  reasoning_content?: string | null
+  display_kind?: string | null
+  tool_call_id?: string | null
+  [key: string]: unknown
+}
+
+let counter = 0
+export function localId(prefix: string): string {
+  counter += 1
+  return `${prefix}-${Date.now().toString(36)}-${counter}`
+}
+
+export function emptyTranscript(): Transcript {
+  return { items: [], running: false, status: '' }
+}
+
+function textOf(m: HistoryMessage): string {
+  if (typeof m.text === 'string') return m.text
+  if (typeof m.content === 'string') return m.content
+  return ''
+}
+
+/** Build display items from a session.resume / session.activate / session.history snapshot. */
+export function fromHistory(messages: HistoryMessage[]): Item[] {
+  const items: Item[] = []
+  messages.forEach((m, index) => {
+    const key = m.row_id != null ? `r${m.row_id}` : `h${index}`
+    if (m.role === 'user') {
+      items.push({ kind: 'user', id: key, text: textOf(m) })
+    } else if (m.role === 'assistant') {
+      const reasoning = (m.reasoning || m.reasoning_content || '') as string
+      const text = textOf(m)
+      if (!text.trim() && !reasoning.trim()) return
+      items.push({ kind: 'assistant', id: key, text, reasoning, streaming: false })
+    } else if (m.role === 'tool') {
+      items.push({
+        kind: 'tool',
+        id: m.tool_call_id ? `t${m.tool_call_id}` : key,
+        toolId: m.tool_call_id || key,
+        name: m.name || 'tool',
+        context: m.context || '',
+        args: m.args ?? undefined,
+        status: 'done',
+      })
+    } else if (m.role === 'system' && textOf(m).trim()) {
+      items.push({ kind: 'notice', id: key, text: textOf(m), level: 'info' })
+    }
+  })
+  return items
+}
+
+function sameShape(a: Item, b: Item): boolean {
+  if (a.kind !== b.kind) return false
+  if (a.kind === 'user' && b.kind === 'user') return a.text.trim() === b.text.trim()
+  if (a.kind === 'tool' && b.kind === 'tool') return a.name === b.name
+  return true
+}
+
+/**
+ * Replace the items with a fresh server snapshot while keeping the ids (and so
+ * the DOM nodes) of rows that did not change. Stable ids are what keeps the
+ * scroll position still when a snapshot arrives.
+ */
+export function reconcile(current: Item[], fresh: Item[]): Item[] {
+  const out: Item[] = []
+  for (let i = 0; i < fresh.length; i++) {
+    const old = current[i]
+    const next = fresh[i]
+    if (old && sameShape(old, next)) {
+      const merged = { ...next, id: old.id } as Item
+      // Keep local image previews for messages sent from this device.
+      if (old.kind === 'user' && merged.kind === 'user' && old.images) merged.images = old.images
+      out.push(merged)
+    } else out.push(next)
+  }
+  return out
+}
+
+function lastAssistantAfterTools(items: Item[]): AssistantItem | null {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i]
+    if (it.kind === 'assistant') return it
+    if (it.kind === 'tool' || it.kind === 'user') return null
+  }
+  return null
+}
+
+function streamingAssistant(t: Transcript): AssistantItem {
+  const last = t.items[t.items.length - 1]
+  if (last && last.kind === 'assistant' && last.streaming) return last
+  const item: AssistantItem = { kind: 'assistant', id: localId('a'), text: '', reasoning: '', streaming: true }
+  t.items.push(item)
+  return item
+}
+
+function str(v: unknown): string {
+  return typeof v === 'string' ? v : ''
+}
+
+/**
+ * Apply one live event. Mutates and returns `t` (callers wrap it in reactive
+ * state). Returns `true` from `needsSnapshot` when the transcript should be
+ * refreshed from the server (turn finished).
+ */
+export function applyEvent(t: Transcript, ev: GatewayEvent): { needsSnapshot: boolean } {
+  const p = (ev.payload ?? {}) as Record<string, unknown>
+  switch (ev.type) {
+    case 'message.start': {
+      t.running = true
+      t.status = ''
+      return { needsSnapshot: false }
+    }
+    case 'message.delta': {
+      const text = str(p.text)
+      if (!text) return { needsSnapshot: false }
+      t.running = true
+      streamingAssistant(t).text += text
+      return { needsSnapshot: false }
+    }
+    case 'message.interim': {
+      // Commentary sealed beside tool calls: it becomes its own finished segment.
+      const text = str(p.text)
+      const last = t.items[t.items.length - 1]
+      if (last && last.kind === 'assistant' && last.streaming) {
+        if (text && !p.already_streamed) last.text = text
+        last.streaming = false
+      } else if (text && !p.already_streamed) {
+        t.items.push({ kind: 'assistant', id: localId('a'), text, reasoning: '', streaming: false })
+      }
+      return { needsSnapshot: false }
+    }
+    case 'reasoning.delta': {
+      const text = str(p.text)
+      if (text) streamingAssistant(t).reasoning += text
+      t.running = true
+      return { needsSnapshot: false }
+    }
+    case 'thinking.delta': {
+      t.status = str(p.text).trim()
+      t.running = true
+      return { needsSnapshot: false }
+    }
+    case 'status.update': {
+      t.status = str(p.text).trim()
+      return { needsSnapshot: false }
+    }
+    case 'tool.start': {
+      const last = t.items[t.items.length - 1]
+      if (last && last.kind === 'assistant' && last.streaming) {
+        last.streaming = false
+        if (!last.text.trim() && !last.reasoning.trim()) t.items.pop()
+      }
+      const toolId = str(p.tool_id) || localId('tool')
+      t.items.push({
+        kind: 'tool',
+        id: `t${toolId}`,
+        toolId,
+        name: str(p.name) || 'tool',
+        context: str(p.context) || str(p.preview),
+        args: (p.args as Record<string, unknown>) ?? undefined,
+        status: 'running',
+      })
+      t.running = true
+      return { needsSnapshot: false }
+    }
+    case 'tool.complete': {
+      const toolId = str(p.tool_id)
+      const tool = [...t.items].reverse().find((i) => i.kind === 'tool' && i.toolId === toolId) as ToolItem | undefined
+      if (tool) {
+        tool.status = p.error ? 'error' : 'done'
+        tool.summary = str(p.summary) || undefined
+        tool.result = str(p.result_text) || (typeof p.result === 'string' ? p.result : undefined)
+        tool.durationS = typeof p.duration_s === 'number' ? p.duration_s : undefined
+      }
+      return { needsSnapshot: false }
+    }
+    case 'message.complete': {
+      const finalText = typeof p.text === 'string' ? p.text : ''
+      const reasoning = str(p.reasoning)
+      const trailing = lastAssistantAfterTools(t.items)
+      if (trailing) {
+        if (finalText.trim()) trailing.text = finalText
+        if (reasoning && !trailing.reasoning) trailing.reasoning = reasoning
+        trailing.streaming = false
+        if (!trailing.text.trim() && !trailing.reasoning.trim()) t.items.splice(t.items.indexOf(trailing), 1)
+      } else if (finalText.trim()) {
+        t.items.push({ kind: 'assistant', id: localId('a'), text: finalText, reasoning, streaming: false })
+      }
+      for (const it of t.items) if (it.kind === 'assistant') it.streaming = false
+      const error = str(p.error) || (p.status === 'error' ? str(p.failure_reason) : '')
+      if (error) t.items.push({ kind: 'notice', id: localId('n'), text: error, level: 'error' })
+      t.running = false
+      t.status = ''
+      return { needsSnapshot: true }
+    }
+    case 'error': {
+      const msg = str(p.message)
+      if (msg) t.items.push({ kind: 'notice', id: localId('n'), text: msg, level: 'error' })
+      return { needsSnapshot: false }
+    }
+    default:
+      return { needsSnapshot: false }
+  }
+}
+
+/** Optimistic user row for a message sent from this device. */
+export function addUserMessage(t: Transcript, text: string, images?: string[]): UserItem {
+  const item: UserItem = { kind: 'user', id: localId('u'), text, images }
+  t.items.push(item)
+  t.running = true
+  return item
+}

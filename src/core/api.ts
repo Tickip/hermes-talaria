@@ -1,0 +1,151 @@
+/**
+ * HTTP side of the Hermes dashboard: base path, login, WebSocket tickets, files.
+ *
+ * Talaria is served by the dashboard itself (as a plugin page), so every call is
+ * same-origin and the dashboard's session cookies ride along automatically.
+ */
+
+export class AuthRequiredError extends Error {
+  constructor(message = 'Sign in required') {
+    super(message)
+    this.name = 'AuthRequiredError'
+  }
+}
+
+const PLUGIN_MARKER = '/dashboard-plugins/'
+
+/** Dashboard prefix when Hermes is reverse-proxied under a sub-path ('' normally). */
+export function basePath(pathname: string = location.pathname): string {
+  const i = pathname.indexOf(PLUGIN_MARKER)
+  return i >= 0 ? pathname.slice(0, i) : ''
+}
+
+/** Loopback/--insecure dashboards authenticate with a token instead of cookies. */
+let sessionToken: string | null = null
+
+export async function api(path: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers)
+  if (sessionToken && !headers.has('X-Hermes-Session-Token')) {
+    headers.set('X-Hermes-Session-Token', sessionToken)
+  }
+  return fetch(basePath() + path, { credentials: 'include', ...init, headers })
+}
+
+async function jsonOrThrow<T>(res: Response, what: string): Promise<T> {
+  if (res.status === 401) throw new AuthRequiredError()
+  if (!res.ok) {
+    let detail = ''
+    try {
+      const body = await res.json()
+      detail = typeof body?.detail === 'string' ? body.detail : ''
+    } catch {
+      /* not JSON */
+    }
+    throw new Error(detail || `${what} failed (${res.status})`)
+  }
+  return (await res.json()) as T
+}
+
+/** Extract the dashboard's injected session token from its index HTML (loopback mode only). */
+export function parseSessionToken(html: string): string | null {
+  const m = html.match(/__HERMES_SESSION_TOKEN__\s*=\s*["']([^"']+)["']/)
+  return m ? m[1] : null
+}
+
+async function discoverLoopbackToken(): Promise<string | null> {
+  try {
+    const res = await fetch(basePath() + '/', { credentials: 'include' })
+    if (!res.ok) return null
+    return parseSessionToken(await res.text())
+  } catch {
+    return null
+  }
+}
+
+export type AuthState = 'signed-in' | 'signed-out'
+
+export async function checkAuth(): Promise<AuthState> {
+  const res = await api('/api/auth/me')
+  if (res.ok) return 'signed-in'
+  if (res.status !== 401) throw new Error(`Hermes answered ${res.status}`)
+  if (!sessionToken) {
+    const token = await discoverLoopbackToken()
+    if (token) {
+      sessionToken = token
+      const again = await api('/api/auth/me')
+      if (again.ok) return 'signed-in'
+      sessionToken = null
+    }
+  }
+  return 'signed-out'
+}
+
+export interface AuthProvider {
+  name: string
+  display_name: string
+  supports_password: boolean
+}
+
+export async function listProviders(): Promise<AuthProvider[]> {
+  const res = await api('/api/auth/providers')
+  const body = await jsonOrThrow<{ providers: AuthProvider[] }>(res, 'Loading sign-in options')
+  return body.providers ?? []
+}
+
+export async function passwordLogin(provider: string, username: string, password: string): Promise<void> {
+  const res = await api('/auth/password-login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider, username, password, next: '' }),
+  })
+  if (res.status === 401) throw new Error('Wrong username or password')
+  if (res.status === 429) throw new Error('Too many attempts. Wait a moment and try again.')
+  await jsonOrThrow<unknown>(res, 'Sign in')
+}
+
+export async function logout(): Promise<void> {
+  await api('/auth/logout', { method: 'POST', redirect: 'manual' }).catch(() => undefined)
+}
+
+/** A fresh, single-use WebSocket URL for /api/ws. Mint immediately before connecting. */
+export async function gatewayUrl(): Promise<string> {
+  const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:'
+  const root = `${scheme}//${location.host}${basePath()}/api/ws`
+  if (sessionToken) return `${root}?token=${encodeURIComponent(sessionToken)}`
+  const res = await api('/api/auth/ws-ticket', { method: 'POST' })
+  const body = await jsonOrThrow<{ ticket: string }>(res, 'Connecting')
+  return `${root}?ticket=${encodeURIComponent(body.ticket)}`
+}
+
+/** URL that downloads a file from the Hermes machine. */
+export function downloadUrl(path: string): string {
+  const q = new URLSearchParams({ path })
+  if (sessionToken) q.set('token', sessionToken)
+  return `${basePath()}/api/files/download?${q}`
+}
+
+export interface FileRead {
+  name: string
+  size: number
+  mime_type: string
+  data_url: string
+}
+
+export async function readFile(path: string): Promise<FileRead> {
+  const res = await api(`/api/files/read?${new URLSearchParams({ path })}`)
+  return jsonOrThrow<FileRead>(res, 'Opening file')
+}
+
+/** Images go through /api/media (allow-listed image roots), falling back to the file reader. */
+export async function readImage(path: string): Promise<string> {
+  const res = await api(`/api/media?${new URLSearchParams({ path })}`)
+  if (res.ok) return ((await res.json()) as { data_url: string }).data_url
+  return (await readFile(path)).data_url
+}
+
+export function decodeDataUrlText(dataUrl: string): string {
+  const comma = dataUrl.indexOf(',')
+  const b64 = dataUrl.slice(comma + 1)
+  const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
+  return new TextDecoder().decode(bytes)
+}

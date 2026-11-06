@@ -1,0 +1,139 @@
+<script lang="ts">
+  /**
+   * The transcript scroller. Scroll rules (docs/REQUIREMENTS.md §5.4):
+   *  S1 at the bottom → new content keeps the view pinned to the bottom
+   *  S2 not at the bottom → nothing moves the view (browser scroll anchoring
+   *     keeps the visible rows still when anything above changes size)
+   *  S3 "jump to latest" with a count of new rows while scrolled up
+   *  S4 older rows load above without shifting what is on screen
+   *  S5 sending pins back to the bottom
+   * The only code that ever writes scrollTop is `toBottom()`, and it only runs
+   * while pinned (or on an explicit user action).
+   */
+  import { tick, untrack } from 'svelte'
+  import type { Item } from '../core/transcript'
+  import MessageItem from './MessageItem.svelte'
+
+  let {
+    items,
+    loading,
+    running,
+    status,
+    pinRequest,
+  }: { items: Item[]; loading: boolean; running: boolean; status: string; pinRequest: number } = $props()
+
+  const PAGE = 60
+  const PIN_SLOP = 8
+
+  let scroller: HTMLDivElement
+  let content: HTMLDivElement
+  let pinned = $state(true)
+  let unseen = $state(0)
+  let windowSize = $state(PAGE)
+  let lastTop = 0
+  let seenCount = 0
+  const anchorSupported = typeof CSS !== 'undefined' && CSS.supports?.('overflow-anchor', 'auto')
+
+  const start = $derived(Math.max(0, items.length - windowSize))
+  const visible = $derived(items.slice(start))
+
+  function distanceFromBottom() {
+    return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
+  }
+
+  function toBottom() {
+    if (!scroller) return
+    scroller.scrollTop = scroller.scrollHeight
+    lastTop = scroller.scrollTop
+  }
+
+  export function pin() {
+    pinned = true
+    unseen = 0
+    windowSize = Math.max(PAGE, Math.min(windowSize, items.length))
+    toBottom()
+  }
+
+  function onScroll() {
+    const top = scroller.scrollTop
+    if (distanceFromBottom() <= PIN_SLOP) {
+      pinned = true
+      unseen = 0
+    } else if (top < lastTop - 1) {
+      // Only a move *up* unpins. Content growing below never does.
+      pinned = false
+    }
+    lastTop = top
+    if (top < 400 && start > 0) void loadOlder()
+  }
+
+  let loadingOlder = false
+  async function loadOlder() {
+    if (loadingOlder) return
+    loadingOlder = true
+    const prevHeight = scroller.scrollHeight
+    const prevTop = scroller.scrollTop
+    windowSize += PAGE
+    await tick()
+    if (!anchorSupported) scroller.scrollTop = prevTop + (scroller.scrollHeight - prevHeight)
+    lastTop = scroller.scrollTop
+    loadingOlder = false
+  }
+
+  // Follow content growth (streaming, images loading, keyboard opening) only while pinned.
+  $effect(() => {
+    const ro = new ResizeObserver(() => {
+      if (pinned) toBottom()
+    })
+    ro.observe(content)
+    ro.observe(scroller)
+    return () => ro.disconnect()
+  })
+
+  // Count rows that arrive while scrolled up, for the jump button.
+  $effect(() => {
+    const n = items.length
+    untrack(() => {
+      if (n > seenCount && !pinned) unseen += n - seenCount
+      seenCount = n
+      if (pinned) queueMicrotask(toBottom)
+    })
+  })
+
+  // Snap to the end once the chat finishes loading, and on every send.
+  $effect(() => {
+    void pinRequest
+    if (!loading) untrack(() => tick().then(pin))
+  })
+</script>
+
+<div class="scroller" bind:this={scroller} onscroll={onScroll} data-testid="transcript">
+  <div class="content" bind:this={content}>
+    {#if start > 0}
+      <div class="older">Loading earlier messages…</div>
+    {/if}
+    {#each visible as item (item.id)}
+      <MessageItem {item} />
+    {/each}
+    {#if running}
+      <div class="working" aria-live="polite"><span class="spinner"></span> {status || 'Working…'}</div>
+    {/if}
+    {#if loading}
+      <div class="working"><span class="spinner"></span> Loading chat…</div>
+    {/if}
+  </div>
+</div>
+
+{#if !pinned}
+  <button class="jump" onclick={pin} data-testid="jump-latest">
+    ↓ {unseen > 0 ? `${unseen} new` : 'Latest'}
+  </button>
+{/if}
+
+<style>
+  .scroller { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+  .content { padding: 12px 12px 16px; display: flex; flex-direction: column; gap: 12px; max-width: 860px; margin: 0 auto; }
+  .older { text-align: center; color: var(--text-faint); font-size: 13px; padding: 8px; overflow-anchor: none; }
+  .working { color: var(--text-dim); font-size: 14px; display: flex; align-items: center; gap: 8px; padding: 2px 4px; overflow-anchor: none; }
+  .jump { position: absolute; left: 50%; transform: translateX(-50%); bottom: 12px; z-index: 5; border: 1px solid var(--border); background: var(--bg-raised); color: var(--text); border-radius: 999px; padding: 8px 16px; min-height: 40px; box-shadow: 0 4px 14px rgba(0,0,0,.3); font-size: 14px; }
+</style>
