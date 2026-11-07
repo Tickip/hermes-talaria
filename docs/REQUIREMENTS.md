@@ -169,3 +169,28 @@ this, which is why relay can simply log in over the dashboard port.
 6. **M5:** image upload; file download and MD/HTML preview
 7. **M6:** packaging as a Hermes dashboard plugin, install guide, home-screen shortcut
 8. **Later:** tablet layout; Capacitor Android shell with push notifications
+
+## 9. Status (v0.1.0)
+
+Built and tested against the mock Hermes (`mock/server.mjs`); not yet tried
+against a real Hermes.
+
+| Area | Status |
+|---|---|
+| Login, connection, reconnect (R1–R4) | Done |
+| Session list, search, live/waiting badges (R5, R6) | Done |
+| New chat (R7) | Done. Rename and delete not yet |
+| Join on open (R8) | Done |
+| Transcript, Markdown, code, thinking and tool toggles (R9–R12) | Done |
+| Older history paging (R13, S4) | Done (renders the latest 60 rows, loads more upward) |
+| Scroll rules S1–S6 | Done, covered by Playwright tests |
+| Composer, pictures, stop (R14–R16) | Done |
+| Approval, clarify, sudo/secret prompts (R17–R20) | Done |
+| Asks in other chats, asks made while away (R21, R21a) | Done, covered by tests |
+| File chips, download, MD/HTML/image preview (R22–R26) | Done |
+| Packaging as a Hermes dashboard plugin, install guide (M6) | Done |
+
+Known gaps:
+- Live reasoning only streams if Hermes' `show_reasoning` display setting is on;
+  finished replies still show their stored reasoning.
+- Chats waiting in other sessions are detected by polling every 10 s.
