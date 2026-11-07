@@ -17,6 +17,8 @@ needs no extra server, proxy or certificates.
 
 ## Install (on the machine running Hermes)
 
+Away from the server? See [docs/INSTALL_VIA_HERMES.md](docs/INSTALL_VIA_HERMES.md) for a prompt that has Hermes install it for you.
+
 ```bash
 git clone https://github.com/Tickip/hermes-talaria
 cd hermes-talaria
