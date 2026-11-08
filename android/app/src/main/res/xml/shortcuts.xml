@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="settings"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_settings"
+        android:shortcutShortLabel="@string/shortcut_settings">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.tickip.talaria"
+            android:targetClass="com.tickip.talaria.SettingsActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="reload"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_reload"
+        android:shortcutShortLabel="@string/shortcut_reload">
+        <intent
+            android:action="com.tickip.talaria.RELOAD"
+            android:targetPackage="com.tickip.talaria"
+            android:targetClass="com.tickip.talaria.MainActivity" />
+    </shortcut>
+</shortcuts>

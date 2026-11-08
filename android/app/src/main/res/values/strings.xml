@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Talaria</string>
+    <string name="settings_title">Server</string>
+    <string name="settings_intro">Address of your Hermes web app. Use the same address you open in Chrome, for example the Hermes Webapp on port 9120 or Talaria on the dashboard port.</string>
+    <string name="settings_hint">http://192.0.2.10:9120</string>
+    <string name="save">Save and open</string>
+    <string name="shortcut_settings">Server settings</string>
+    <string name="shortcut_reload">Reload</string>
+    <string name="error_title">Can\'t reach Hermes</string>
+    <string name="retry">Retry</string>
+    <string name="change_server">Change server</string>
+    <string name="preset_webapp">Hermes Webapp (:9120)</string>
+    <string name="preset_talaria">Talaria (:9119)</string>
+</resources>

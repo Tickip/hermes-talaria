@@ -15,6 +15,11 @@ A small, reliable phone client for a single self-hosted
 It runs as a Hermes **dashboard plugin**, so it uses your normal Hermes login and
 needs no extra server, proxy or certificates.
 
+## Android app
+
+`android/` holds a small Android app that opens the Hermes Webapp or Talaria full
+screen like an installed app. See [android/README.md](android/README.md).
+
 ## Install (on the machine running Hermes)
 
 Away from the server? See [docs/INSTALL_VIA_HERMES.md](docs/INSTALL_VIA_HERMES.md) for a prompt that has Hermes install it for you.

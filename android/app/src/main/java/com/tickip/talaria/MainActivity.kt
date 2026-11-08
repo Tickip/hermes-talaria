@@ -1,0 +1,413 @@
+package com.tickip.talaria
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.DownloadManager
+import android.content.ActivityNotFoundException
+import android.content.ContentValues
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.Message
+import android.provider.MediaStore
+import android.util.Base64
+import android.view.View
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
+import android.webkit.URLUtil
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
+import java.io.File
+
+/**
+ * A full-screen WebView around the Hermes web app (or Talaria).
+ *
+ * What it adds over a browser tab: one icon that always reopens the same
+ * session, the last page restored after Android kills the app, picture
+ * uploads, downloads that carry the login cookie, and the back button.
+ */
+class MainActivity : Activity() {
+
+    companion object {
+        const val ACTION_SERVER_CHANGED = "com.tickip.talaria.SERVER_CHANGED"
+        const val ACTION_RELOAD = "com.tickip.talaria.RELOAD"
+        private const val REQ_FILES = 10
+        private const val REQ_AUDIO = 11
+    }
+
+    private lateinit var prefs: Prefs
+    private lateinit var web: WebView
+    private lateinit var progress: ProgressBar
+    private lateinit var errorView: View
+    private lateinit var errorDetail: TextView
+
+    private var loadedServer: String? = null
+    private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingPermission: PermissionRequest? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        prefs = Prefs(this)
+        setContentView(R.layout.activity_main)
+        web = findViewById(R.id.web)
+        progress = findViewById(R.id.progress)
+        errorView = findViewById(R.id.error)
+        errorDetail = findViewById(R.id.error_detail)
+        findViewById<Button>(R.id.retry).setOnClickListener { retry() }
+        findViewById<Button>(R.id.change_server).setOnClickListener { openSettings() }
+
+        configureWebView()
+
+        val server = prefs.serverUrl
+        if (server == null) {
+            openSettings()
+            return
+        }
+        if (savedInstanceState != null && web.restoreState(savedInstanceState) != null) {
+            loadedServer = server
+        } else {
+            loadStart(server)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        when (intent.action) {
+            ACTION_RELOAD -> retry()
+            ACTION_SERVER_CHANGED -> prefs.serverUrl?.let { loadStart(it, ignoreLast = true) }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        web.onResume()
+        val server = prefs.serverUrl
+        if (server != null && Prefs.origin(server) != Prefs.origin(loadedServer)) loadStart(server, ignoreLast = true)
+    }
+
+    override fun onPause() {
+        // Keep JS timers running: the page keeps its live connection while backgrounded
+        // and re-syncs itself when it becomes visible again.
+        web.onPause()
+        CookieManager.getInstance().flush()
+        super.onPause()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        web.saveState(outState)
+    }
+
+    override fun onDestroy() {
+        web.destroy()
+        super.onDestroy()
+    }
+
+    @Deprecated("Activity back handling; targetSdk 34 still delivers it")
+    override fun onBackPressed() {
+        when {
+            errorView.visibility == View.VISIBLE && web.canGoBack() -> { hideError(); web.goBack() }
+            web.canGoBack() -> web.goBack()
+            // Keep the app (and its connection) alive instead of finishing it.
+            else -> moveTaskToBack(true)
+        }
+    }
+
+    // ── loading ────────────────────────────────────────────────────────
+
+    private fun loadStart(server: String, ignoreLast: Boolean = false) {
+        loadedServer = server
+        hideError()
+        val last = prefs.lastUrl
+        val target = if (!ignoreLast && last != null && Prefs.origin(last) == Prefs.origin(server)) last else server
+        web.loadUrl(target)
+    }
+
+    private fun retry() {
+        hideError()
+        val current = web.url
+        if (current.isNullOrEmpty() || current == "about:blank") prefs.serverUrl?.let { loadStart(it) } else web.reload()
+    }
+
+    private fun openSettings() {
+        startActivity(Intent(this, SettingsActivity::class.java))
+    }
+
+    private fun isInternal(url: String?): Boolean =
+        url != null && Prefs.origin(url) != null && Prefs.origin(url) == Prefs.origin(prefs.serverUrl)
+
+    private fun openExternally(uri: Uri) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "No app can open $uri", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showError(detail: String) {
+        errorDetail.text = "${prefs.serverUrl}\n$detail"
+        errorView.visibility = View.VISIBLE
+    }
+
+    private fun hideError() {
+        errorView.visibility = View.GONE
+    }
+
+    // ── WebView setup ──────────────────────────────────────────────────
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun configureWebView() {
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) WebView.setWebContentsDebuggingEnabled(true)
+        with(web.settings) {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            @Suppress("DEPRECATION")
+            databaseEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            setSupportMultipleWindows(true)
+            javaScriptCanOpenWindowsAutomatically = true
+            builtInZoomControls = false
+            allowFileAccess = false
+            allowContentAccess = true
+            userAgentString = "$userAgentString TalariaShell/0.1.0"
+        }
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
+        web.addJavascriptInterface(DownloadBridge(), "TalariaShell")
+
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val uri = request.url
+                return when {
+                    isInternal(uri.toString()) -> false
+                    uri.scheme == "http" || uri.scheme == "https" -> { openExternally(uri); true }
+                    uri.scheme == "about" || uri.scheme == "data" || uri.scheme == "blob" -> false
+                    else -> { openExternally(uri); true }
+                }
+            }
+
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                progress.visibility = View.VISIBLE
+            }
+
+            override fun onPageFinished(view: WebView, url: String?) {
+                progress.visibility = View.GONE
+                rememberUrl(url)
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                // Single-page apps change routes without page loads; remember those too.
+                rememberUrl(url)
+            }
+
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (request.isForMainFrame) {
+                    progress.visibility = View.GONE
+                    showError(error.description?.toString() ?: "Connection failed")
+                }
+            }
+        }
+
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                progress.progress = newProgress
+                if (newProgress >= 100) progress.visibility = View.GONE
+            }
+
+            override fun onShowFileChooser(
+                webView: WebView,
+                filePathCallback: ValueCallback<Array<Uri>>,
+                fileChooserParams: FileChooserParams,
+            ): Boolean {
+                fileCallback?.onReceiveValue(null)
+                fileCallback = filePathCallback
+                val intent = fileChooserParams.createIntent().apply {
+                    if (fileChooserParams.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                }
+                return try {
+                    startActivityForResult(Intent.createChooser(intent, null), REQ_FILES)
+                    true
+                } catch (_: ActivityNotFoundException) {
+                    fileCallback = null
+                    false
+                }
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest) {
+                runOnUiThread {
+                    val wantsAudio = request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
+                    if (!wantsAudio) {
+                        request.deny()
+                    } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+                    } else {
+                        pendingPermission = request
+                        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_AUDIO)
+                    }
+                }
+            }
+
+            /** window.open / target=_blank: same-server pages load here, others go to the browser. */
+            override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
+                val probe = WebView(this@MainActivity)
+                probe.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
+                        val url = request.url
+                        if (isInternal(url.toString())) web.loadUrl(url.toString()) else openExternally(url)
+                        v.destroy()
+                        return true
+                    }
+                }
+                val transport = resultMsg.obj as WebView.WebViewTransport
+                transport.webView = probe
+                resultMsg.sendToTarget()
+                return true
+            }
+        }
+
+        web.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            val name = URLUtil.guessFileName(url, contentDisposition, mimeType)
+            when {
+                url.startsWith("blob:") -> downloadBlob(url, name, mimeType)
+                url.startsWith("data:") -> saveDataUrl(url, name)
+                else -> downloadHttp(url, userAgent, name, mimeType)
+            }
+        }
+    }
+
+    private fun rememberUrl(url: String?) {
+        if (url != null && isInternal(url)) prefs.lastUrl = url
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQ_FILES) {
+            val callback = fileCallback
+            fileCallback = null
+            if (callback == null) return
+            val uris = mutableListOf<Uri>()
+            if (resultCode == RESULT_OK && data != null) {
+                val clip = data.clipData
+                if (clip != null) for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri)
+                else data.data?.let { uris.add(it) }
+            }
+            callback.onReceiveValue(if (uris.isEmpty()) null else uris.toTypedArray())
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        if (requestCode == REQ_AUDIO) {
+            val request = pendingPermission
+            pendingPermission = null
+            if (request != null) {
+                if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+                    request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+                } else request.deny()
+            }
+            return
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
+
+    // ── downloads ──────────────────────────────────────────────────────
+
+    /** Regular links: Android's download manager, carrying the login cookie. */
+    private fun downloadHttp(url: String, userAgent: String?, name: String, mimeType: String?) {
+        try {
+            val request = DownloadManager.Request(Uri.parse(url)).apply {
+                CookieManager.getInstance().getCookie(url)?.let { addRequestHeader("Cookie", it) }
+                userAgent?.let { addRequestHeader("User-Agent", it) }
+                if (!mimeType.isNullOrEmpty()) setMimeType(mimeType)
+                setTitle(name)
+                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+            }
+            (getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
+            Toast.makeText(this, "Downloading $name", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Download failed: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /** blob: URLs only exist inside the page, so the page reads them and hands us the bytes. */
+    private fun downloadBlob(url: String, name: String, mimeType: String?) {
+        val js = """
+            (async () => {
+              try {
+                const blob = await (await fetch(${jsString(url)})).blob();
+                const reader = new FileReader();
+                reader.onloadend = () => TalariaShell.saveDataUrl(${jsString(name)}, ${jsString(mimeType ?: "")}, reader.result);
+                reader.readAsDataURL(blob);
+              } catch (e) { TalariaShell.failed(String(e)); }
+            })();
+        """.trimIndent()
+        web.evaluateJavascript(js, null)
+    }
+
+    private fun saveDataUrl(dataUrl: String, name: String, mimeType: String? = null) {
+        val comma = dataUrl.indexOf(',')
+        if (comma < 0) return
+        val meta = dataUrl.substring(5, comma)
+        val mime = mimeType?.takeIf { it.isNotEmpty() } ?: meta.substringBefore(';').ifEmpty { "application/octet-stream" }
+        val payload = dataUrl.substring(comma + 1)
+        val bytes = if (meta.endsWith(";base64")) Base64.decode(payload, Base64.DEFAULT) else Uri.decode(payload).toByteArray()
+        saveBytes(name, mime, bytes)
+    }
+
+    private fun saveBytes(name: String, mime: String, bytes: ByteArray) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, name)
+                    put(MediaStore.Downloads.MIME_TYPE, mime)
+                }
+                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("no Downloads folder")
+                contentResolver.openOutputStream(uri)!!.use { it.write(bytes) }
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                dir.mkdirs()
+                File(dir, name).writeBytes(bytes)
+            }
+            Toast.makeText(this, "Saved $name to Downloads", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Could not save $name: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun jsString(s: String): String =
+        "'" + s.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n") + "'"
+
+    inner class DownloadBridge {
+        @JavascriptInterface
+        fun saveDataUrl(name: String, mimeType: String, dataUrl: String) {
+            runOnUiThread { this@MainActivity.saveDataUrl(dataUrl, name, mimeType) }
+        }
+
+        @JavascriptInterface
+        fun failed(message: String) {
+            runOnUiThread { Toast.makeText(this@MainActivity, "Download failed: $message", Toast.LENGTH_LONG).show() }
+        }
+    }
+}
