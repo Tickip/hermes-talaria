@@ -2,10 +2,11 @@
   "name": "hermes-talaria",
   "private": true,
   "version": "0.1.0",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "node mock/server.mjs & vite",
-    "build": "vite build && node scripts/package-plugin.mjs",
+    "build": "vite build && node scripts/notices.mjs && node scripts/package-plugin.mjs",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "test": "vitest run",
     "e2e": "playwright test",

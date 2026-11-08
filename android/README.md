@@ -38,6 +38,15 @@ cd android
 GitHub Actions builds every change under `android/` and updates the
 `android-latest` release.
 
-The signing key in `keystore/` is a fixed, non-secret key so each new build
-installs over the previous one. Replace it (and keep the new one out of git) if
-you ever publish the app.
+### Signing
+
+Release builds are signed with a key kept outside the repository, so each new
+build installs over the previous one. CI reads it from two repository secrets:
+
+- `ANDROID_KEYSTORE_B64`: the keystore file, base64-encoded
+- `ANDROID_KEYSTORE_PASSWORD`: its password (store and key)
+
+Locally, set `TALARIA_KEYSTORE=/path/to/talaria.jks` and
+`TALARIA_KEYSTORE_PASSWORD=...` before `./gradlew assembleRelease`. Without them
+the build is signed with the Android debug key, which cannot update an app
+installed from the release.

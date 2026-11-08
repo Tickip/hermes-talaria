@@ -16,24 +16,27 @@ android {
         versionName = "0.1.0"
     }
 
+    // Release signing comes from the environment (GitHub secrets in CI) and is
+    // never stored in the repository. Without it, builds use the Android debug key.
+    val keystorePath = System.getenv("TALARIA_KEYSTORE")
+    val keystorePassword = System.getenv("TALARIA_KEYSTORE_PASSWORD")
+    val hasReleaseKey = !keystorePath.isNullOrEmpty() && !keystorePassword.isNullOrEmpty()
+
     signingConfigs {
-        // A fixed key so every CI build can be installed over the previous one.
-        // It is a convenience key for a sideloaded personal app, not a secret.
-        create("shell") {
-            storeFile = file("../keystore/talaria-shell.jks")
-            storePassword = "talaria-shell"
-            keyAlias = "talaria"
-            keyPassword = "talaria-shell"
+        if (hasReleaseKey) {
+            create("shell") {
+                storeFile = file(keystorePath!!)
+                storePassword = keystorePassword
+                keyAlias = "talaria"
+                keyPassword = keystorePassword
+            }
         }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("shell")
-        }
-        debug {
-            signingConfig = signingConfigs.getByName("shell")
+            signingConfig = if (hasReleaseKey) signingConfigs.getByName("shell") else signingConfigs.getByName("debug")
         }
     }
 

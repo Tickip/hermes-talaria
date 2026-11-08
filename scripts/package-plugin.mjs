@@ -13,6 +13,8 @@ const version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).ver
 rmSync(out, { recursive: true, force: true })
 mkdirSync(join(out, 'dashboard'), { recursive: true })
 cpSync(join(root, 'plugin', '__init__.py'), join(out, '__init__.py'))
+cpSync(join(root, 'LICENSE'), join(out, 'LICENSE'))
+cpSync(join(root, 'THIRD_PARTY_NOTICES.md'), join(out, 'THIRD_PARTY_NOTICES.md'))
 writeFileSync(join(out, 'plugin.yaml'), readFileSync(join(root, 'plugin', 'plugin.yaml'), 'utf8').replace(/^version: .*$/m, `version: ${version}`))
 const manifest = JSON.parse(readFileSync(join(root, 'plugin', 'manifest.json'), 'utf8'))
 manifest.version = version

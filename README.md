@@ -98,3 +98,8 @@ The mock Hermes (`mock/server.mjs`) scripts the agent: send `approve`, `clarify`
 `sudo`, `file` or `long` to exercise each feature.
 
 Commit `release/` after `npm run build`; CI checks it is up to date.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Bundled libraries are listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
