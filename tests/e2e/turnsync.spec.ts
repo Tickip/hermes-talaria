@@ -95,3 +95,18 @@ test('commentary sent again after the tool starts is not shown twice', async ({ 
   await expect(page.getByText('Final answer: the ceiling issue was real')).toBeVisible({ timeout: 20_000 })
   await expect(page.getByText('Fair hit on "clean"')).toHaveCount(1)
 })
+
+test('going back to the list and into the same chat refreshes it', async ({ page }) => {
+  await login(page)
+  await openChat(page, 'Welcome to the mock')
+  await expect(page.getByTestId('msg-assistant').first()).toBeVisible()
+  // Simulate a view that went wrong while the chat stayed loaded.
+  await page.evaluate(() => {
+    const a = (window as unknown as { __talariaApp: { chat: { transcript: { items: unknown[] } } } }).__talariaApp
+    a.chat.transcript.items.push({ kind: 'assistant', id: 'bogus', text: 'GHOST DUPLICATE', reasoning: '', streaming: false })
+  })
+  await expect(page.getByText('GHOST DUPLICATE')).toBeVisible()
+  await page.getByRole('button', { name: 'Back to chats' }).click()
+  await openChat(page, 'Welcome to the mock')
+  await expect(page.getByText('GHOST DUPLICATE')).toHaveCount(0)
+})

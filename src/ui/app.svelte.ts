@@ -310,10 +310,14 @@ export class AppState {
 
   private onRoute() {
     const route = parseRoute(location.hash)
+    const cameFromList = this.route.view === 'list'
     this.route = route
     if (route.view === 'chat') {
       const same = this.chat && (route.storedId === null ? this.chat.storedId === null : this.chat.storedId === route.storedId)
       if (!same) this.openChat(route.storedId)
+      // Re-entering the chat that was still loaded: refresh it from Hermes in the
+      // background so going back and in again always shows the saved truth.
+      else if (cameFromList && this.chat?.liveId && this.conn === 'open') void this.join(true, { full: true })
     }
   }
 
