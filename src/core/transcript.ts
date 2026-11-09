@@ -10,6 +10,10 @@ export interface UserItem {
   text: string
   /** Local preview URLs of images sent from this device. */
   images?: string[]
+  /** Durable row id from Hermes (needed to rewind/edit this message). */
+  rowId?: number
+  /** A correction sent while Hermes was working. */
+  steer?: boolean
 }
 
 export interface AssistantItem {
@@ -87,7 +91,13 @@ export function fromHistory(messages: HistoryMessage[]): Item[] {
   messages.forEach((m, index) => {
     const key = m.row_id != null ? `r${m.row_id}` : `h${index}`
     if (m.role === 'user') {
-      items.push({ kind: 'user', id: key, text: textOf(m) })
+      items.push({
+        kind: 'user',
+        id: key,
+        text: textOf(m),
+        ...(m.row_id != null ? { rowId: m.row_id } : {}),
+        ...(m.display_kind === 'steer' ? { steer: true } : {}),
+      })
     } else if (m.role === 'assistant') {
       const reasoning = (m.reasoning || m.reasoning_content || '') as string
       const text = textOf(m)
@@ -264,9 +274,15 @@ export function applyEvent(t: Transcript, ev: GatewayEvent): { needsSnapshot: bo
   }
 }
 
+/** Index of the last user message, or -1. */
+export function lastUserIndex(items: Item[]): number {
+  for (let i = items.length - 1; i >= 0; i--) if (items[i].kind === 'user' && !(items[i] as UserItem).steer) return i
+  return -1
+}
+
 /** Optimistic user row for a message sent from this device. */
-export function addUserMessage(t: Transcript, text: string, images?: string[]): UserItem {
-  const item: UserItem = { kind: 'user', id: localId('u'), text, images }
+export function addUserMessage(t: Transcript, text: string, images?: string[], steer = false): UserItem {
+  const item: UserItem = { kind: 'user', id: localId('u'), text, images, ...(steer ? { steer: true } : {}) }
   t.items.push(item)
   t.running = true
   return item

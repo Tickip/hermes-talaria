@@ -1,8 +1,11 @@
 <script lang="ts">
   import { app } from './app.svelte'
   import { relativeTime } from './format'
+  import Sheet from './Sheet.svelte'
+  import ChatActions from './ChatActions.svelte'
 
   let query = $state('')
+  let actionsFor = $state<{ id: string; title: string } | null>(null)
   let menuOpen = $state(false)
   let profileOpen = $state(false)
 
@@ -72,7 +75,8 @@
     <div class="empty">{query ? 'No chats match.' : 'No chats yet.'}</div>
   {/if}
   {#each rows as row (row.id)}
-    <a class="row" href={`#/s/${encodeURIComponent(row.id)}`} data-testid="session-row">
+    <div class="row" data-testid="session-row">
+    <a class="row-link" href={`#/s/${encodeURIComponent(row.id)}`}>
       <div class="row-main">
         <div class="row-title">{row.title || row.preview || 'Untitled chat'}</div>
         {#if row.title && row.preview}<div class="row-preview">{row.preview}</div>{/if}
@@ -86,8 +90,20 @@
         <span class="time">{relativeTime(row.sortKey)}</span>
       </div>
     </a>
+      <button
+        class="more"
+        aria-label={`Options for ${row.title || 'chat'}`}
+        data-testid="row-menu"
+        onclick={(e) => { e.preventDefault(); e.stopPropagation(); actionsFor = { id: row.id, title: row.title || row.preview } }}>⋯</button>
+    </div>
   {/each}
 </div>
+
+{#if actionsFor}
+  <Sheet title={actionsFor.title || 'Chat'} onclose={() => (actionsFor = null)}>
+    <ChatActions storedId={actionsFor.id} title={actionsFor.title} onclose={() => (actionsFor = null)} />
+  </Sheet>
+{/if}
 
 <button class="fab btn primary" onclick={() => app.navigate('#/new')}>＋ New chat</button>
 
@@ -105,12 +121,14 @@
   .search input { width: 100%; background: var(--bg-raised); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; min-height: 44px; font-size: 16px; }
   .list { flex: 1; overflow-y: auto; padding: 4px 0 96px; }
   .empty { padding: 32px 16px; text-align: center; color: var(--text-dim); }
-  .row { display: flex; gap: 10px; align-items: center; padding: 12px 16px; color: inherit; text-decoration: none; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
-  .row:active { background: var(--bg-raised); }
+  .row { display: flex; align-items: center; padding-right: 8px; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+  .row-link { flex: 1; min-width: 0; display: flex; gap: 10px; align-items: center; padding: 12px 8px 12px 16px; color: inherit; text-decoration: none; }
+  .row-link:active { background: var(--bg-raised); }
   .row-main { flex: 1; min-width: 0; }
   .row-title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .row-preview { font-size: 14px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
   .row-side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+  .more { border: 0; background: transparent; color: var(--text-faint); font-size: 20px; min-width: 40px; min-height: 44px; }
   .time { font-size: 12px; color: var(--text-faint); white-space: nowrap; }
   .fab { position: fixed; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); border-radius: 999px; padding: 12px 20px; box-shadow: 0 6px 20px rgba(0,0,0,.35); }
 </style>

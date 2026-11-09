@@ -3,14 +3,14 @@
 Ideas agreed for Talaria after v0.2.0. Each uses capabilities Hermes already has.
 Status: ☐ planned · ◐ in progress · ☑ done
 
-## Next up (recommended first batch)
+## First batch (done in 0.3.0)
 
 | # | Feature | Notes | Status |
 |---|---|---|---|
-| 1 | Rename and delete chats | Long-press a chat in the list. `session.title`, `session.delete` (Hermes refuses to delete a running chat). | ☐ |
-| 3 | Retry or edit your last message | Rewind the chat to before a message and send again (`prompt.submit` truncate options). | ☐ |
-| 7 | Model picker and reasoning effort per chat | Switch model/effort from the phone for the open chat. | ☐ |
-| 8 | Steer a running turn | Send a correction while Hermes is working instead of stopping it (`session.steer`). | ☐ |
+| 1 | Rename and delete chats | Long-press a chat in the list. `session.title`, `session.delete` (Hermes refuses to delete a running chat). | ☑ |
+| 3 | Retry or edit your last message | Rewind the chat to before a message and send again (`prompt.submit` truncate options). | ☑ |
+| 7 | Model picker and reasoning effort per chat | Switch model/effort from the phone for the open chat. | ☑ |
+| 8 | Steer a running turn | Send a correction while Hermes is working instead of stopping it (`session.steer`). | ☑ |
 
 ## Quick wins
 
@@ -44,6 +44,7 @@ Status: ☐ planned · ◐ in progress · ☑ done
 
 | Version | Change |
 |---|---|
+| 0.3.0 | Rename/delete chats, retry/edit last message, model and reasoning picker per chat, steer a running turn |
 | 0.2.1 | Self-healing when live updates are missed (stuck "working" after the first message); more space under the last message |
 | 0.2.0 | Profile switching |
 | 0.1.0 | First release: chat, approvals/questions/passwords that always load, scroll rules, files, pictures, thinking/tool toggles |

@@ -6,13 +6,27 @@
   import ToolRow from './ToolRow.svelte'
   import FileChip from './FileChip.svelte'
 
-  let { item }: { item: Item } = $props()
+  let { item, isLastUser = false, running = false }: { item: Item; isLastUser?: boolean; running?: boolean } = $props()
+  let retrying = $state(false)
+
+  async function retry() {
+    if (item.kind !== 'user') return
+    retrying = true
+    try {
+      await app.rewindLast(item.text)
+    } catch (e) {
+      app.flash((e as Error).message)
+    } finally {
+      retrying = false
+    }
+  }
 
   const parsed = $derived(item.kind === 'assistant' ? extractMedia(item.text) : null)
 </script>
 
 {#if item.kind === 'user'}
-  <div class="user" data-testid="msg-user">
+  <div class="user" class:steer={item.steer} data-testid="msg-user">
+    {#if item.steer}<div class="steer-label">↪ correction</div>{/if}
     {#if item.images?.length}
       <div class="thumbs">
         {#each item.images as src, i (i)}<img {src} alt="Attached" />{/each}
@@ -20,6 +34,12 @@
     {/if}
     {#if item.text.trim()}<div class="user-text">{item.text}</div>{/if}
   </div>
+  {#if isLastUser && !running && !app.editing}
+    <div class="user-actions">
+      <button onclick={() => (app.editing = item.text)} data-testid="edit-last">Edit</button>
+      <button onclick={retry} disabled={retrying} data-testid="retry-last">{retrying ? 'Retrying…' : 'Retry'}</button>
+    </div>
+  {/if}
 {:else if item.kind === 'assistant'}
   <div class="assistant" data-testid="msg-assistant">
     {#if item.reasoning.trim() && app.settings.showThinking}
@@ -45,6 +65,11 @@
 
 <style>
   .user { align-self: flex-end; max-width: 88%; background: var(--user-bubble); border-radius: var(--radius) var(--radius) 4px var(--radius); padding: 10px 12px; }
+  .user.steer { background: color-mix(in srgb, var(--accent) 14%, var(--user-bubble)); }
+  .steer-label { font-size: 12px; color: var(--text-dim); margin-bottom: 2px; }
+  .user-actions { align-self: flex-end; display: flex; gap: 4px; margin-top: -6px; }
+  .user-actions button { border: 0; background: transparent; color: var(--text-dim); font-size: 13px; padding: 6px 10px; min-height: 32px; border-radius: 8px; }
+  .user-actions button:active { background: var(--bg-raised); }
   .user-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
   .thumbs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
   .thumbs img { width: 96px; height: 96px; object-fit: cover; border-radius: 8px; }

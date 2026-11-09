@@ -11,7 +11,7 @@
    * while pinned (or on an explicit user action).
    */
   import { tick, untrack } from 'svelte'
-  import type { Item } from '../core/transcript'
+  import { lastUserIndex, type Item } from '../core/transcript'
   import MessageItem from './MessageItem.svelte'
 
   let {
@@ -42,6 +42,7 @@
     if (start === -1 && !loading && items.length) start = Math.max(0, items.length - PAGE)
   })
   const visible = $derived(items.slice(Math.max(0, start)))
+  const lastUserId = $derived(items[lastUserIndex(items)]?.id)
 
   function distanceFromBottom() {
     return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
@@ -137,7 +138,7 @@
       <div class="older">Loading earlier messages…</div>
     {/if}
     {#each visible as item (item.id)}
-      <MessageItem {item} />
+      <MessageItem {item} isLastUser={item.id === lastUserId} {running} />
     {/each}
     {#if running}
       <div class="working" aria-live="polite"><span class="spinner"></span> {status || 'Working…'}</div>

@@ -149,3 +149,52 @@ export function decodeDataUrlText(dataUrl: string): string {
   const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
   return new TextDecoder().decode(bytes)
 }
+
+// ── chat rename / delete (dashboard REST, same protocol the dashboard uses) ──
+
+/** v4 UUID; `crypto.randomUUID` only exists on secure (HTTPS) pages. */
+export function uuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  const b = crypto.getRandomValues(new Uint8Array(16))
+  b[6] = (b[6] & 0x0f) | 0x40
+  b[8] = (b[8] & 0x3f) | 0x80
+  const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
+
+interface MutationSnapshot {
+  exists: boolean
+  runtime_revision: number
+  runtime_generation: number | null
+}
+
+async function mutationIdentity(id: string, profile: string | null) {
+  const q = profile ? `?${new URLSearchParams({ profile })}` : ''
+  const res = await api(`/api/sessions/${encodeURIComponent(id)}/mutation-snapshot${q}`)
+  const snap = await jsonOrThrow<MutationSnapshot>(res, 'Reading chat')
+  if (!snap.exists) throw new Error('That chat no longer exists')
+  return { request_id: uuid(), expected_revision: snap.runtime_revision, expected_generation: snap.runtime_generation ?? 0 }
+}
+
+export async function renameSession(id: string, title: string, profile: string | null): Promise<void> {
+  const identity = await mutationIdentity(id, profile)
+  const res = await api(`/api/sessions/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title, ...identity, profile: profile || undefined }),
+  })
+  await jsonOrThrow<unknown>(res, 'Renaming chat')
+}
+
+export async function deleteSession(id: string, profile: string | null): Promise<void> {
+  const identity = await mutationIdentity(id, profile)
+  const q = new URLSearchParams({
+    request_id: identity.request_id,
+    expected_revision: String(identity.expected_revision),
+    expected_generation: String(identity.expected_generation),
+    ...(profile ? { profile } : {}),
+  })
+  const res = await api(`/api/sessions/${encodeURIComponent(id)}?${q}`, { method: 'DELETE' })
+  if (res.status === 409) throw new Error("Can't delete a chat that is still running. Stop it first.")
+  await jsonOrThrow<unknown>(res, 'Deleting chat')
+}

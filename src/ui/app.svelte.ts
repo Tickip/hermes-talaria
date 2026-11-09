@@ -8,6 +8,8 @@ import {
   listProviders,
   logout as apiLogout,
   passwordLogin,
+  renameSession,
+  deleteSession,
   type AuthProvider,
 } from '../core/api'
 import { Gateway, RpcError, type ConnectionState, type GatewayEvent, type ServerRequest } from '../core/rpc'
@@ -17,6 +19,7 @@ import {
   emptyTranscript,
   fromHistory,
   reconcile,
+  lastUserIndex,
   type HistoryMessage,
   type Transcript,
 } from '../core/transcript'
@@ -51,7 +54,23 @@ export interface ChatState {
   transcript: Transcript
   loading: boolean
   error: string
+  /** Model and reasoning effort Hermes reports for this chat. */
+  info: ChatInfo
 }
+
+export interface ChatInfo {
+  model: string
+  provider: string
+  reasoning: string
+}
+
+export interface ModelChoice {
+  provider: string
+  providerName: string
+  model: string
+}
+
+export const REASONING_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh'] as const
 
 export interface OutgoingImage {
   name: string
@@ -66,7 +85,7 @@ interface JoinResult {
   messages?: HistoryMessage[]
   running?: boolean | null
   status?: string | null
-  info?: { title?: string }
+  info?: { title?: string; model?: string; provider?: string; reasoning_effort?: string }
   inflight?: { assistant?: string; streaming?: boolean } | null
   open_requests?: { id: string; method: string; params: Record<string, unknown> }[] | null
   pending_approval?: Record<string, unknown> | null
@@ -255,6 +274,7 @@ export class AppState {
       transcript: emptyTranscript(),
       loading: storedId !== null,
       error: '',
+      info: { model: '', provider: '', reasoning: '' },
     }
     if (storedId && this.conn === 'open') void this.join(false)
   }
@@ -432,6 +452,7 @@ export class AppState {
     chat.liveId = res.session_id
     if (res.stored_session_id && !chat.storedId) chat.storedId = res.stored_session_id
     if (res.info?.title) chat.title = res.info.title
+    if (res.info) this.applyInfo(chat, res.info)
     chat.error = ''
     const t = chat.transcript
     const running = !!res.running
@@ -493,6 +514,10 @@ export class AppState {
       case 'sessions.changed':
         this.scheduleSessionsRefresh()
         return
+      case 'session.info': {
+        if (this.chat && ev.session_id === this.chat.liveId) this.applyInfo(this.chat, p)
+        return
+      }
       case 'session.title': {
         const title = typeof p.title === 'string' ? p.title : ''
         if (title && this.chat && ev.session_id === this.chat.liveId) this.chat.title = title
@@ -559,18 +584,7 @@ export class AppState {
       this.flash('Not connected yet')
       throw new Error('offline')
     }
-    if (!chat.liveId) {
-      if (chat.storedId) await this.join(false)
-      else {
-        const res = await this.gw.request<{ session_id: string; stored_session_id: string }>('session.create', this.scoped({}))
-        chat.liveId = res.session_id
-        chat.storedId = res.stored_session_id
-        history.replaceState(null, '', `#/s/${encodeURIComponent(res.stored_session_id)}`)
-        this.route = { view: 'chat', storedId: res.stored_session_id }
-      }
-    }
-    const sid = chat.liveId
-    if (!sid) throw new Error('Could not open the chat')
+    const sid = await this.ensureLive(chat)
     for (const img of images) {
       const r = await this.gw.request<{ attached?: boolean; message?: string }>('image.attach_bytes', {
         session_id: sid,
@@ -586,6 +600,158 @@ export class AppState {
     } catch (e) {
       chat.transcript.running = false
       chat.transcript.items.push({ kind: 'notice', id: `err-${Date.now()}`, text: (e as Error).message, level: 'error' })
+    }
+    this.scheduleSessionsRefresh()
+  }
+
+  /** Make sure the chat has a live Hermes session (creating one for a new chat). */
+  async ensureLive(chat: ChatState): Promise<string> {
+    if (!chat.liveId) {
+      if (chat.storedId) await this.join(false)
+      else {
+        const res = await this.gw.request<{ session_id: string; stored_session_id: string; info?: Record<string, unknown> }>(
+          'session.create',
+          this.scoped({}),
+        )
+        chat.liveId = res.session_id
+        chat.storedId = res.stored_session_id
+        if (res.info) this.applyInfo(chat, res.info)
+        history.replaceState(null, '', `#/s/${encodeURIComponent(res.stored_session_id)}`)
+        this.route = { view: 'chat', storedId: res.stored_session_id }
+      }
+    }
+    if (!chat.liveId) throw new Error('Could not open the chat')
+    return chat.liveId
+  }
+
+  private applyInfo(chat: ChatState, info: Record<string, unknown>) {
+    const str = (v: unknown) => (typeof v === 'string' ? v : '')
+    if (str(info.model)) chat.info.model = str(info.model)
+    if (str(info.provider)) chat.info.provider = str(info.provider)
+    if (str(info.reasoning_effort)) chat.info.reasoning = str(info.reasoning_effort)
+    if (str(info.title) && !chat.title) chat.title = str(info.title)
+  }
+
+  // ── edit / retry ───────────────────────────────────────────────────
+
+  /** Text of the last user message being edited in the composer (null = not editing). */
+  editing = $state<string | null>(null)
+
+  /**
+   * Replace the last user message (and everything after it) with `text` and
+   * run it again. Uses Hermes' rewind: prompt.submit with confirm_truncate.
+   */
+  async rewindLast(text: string) {
+    const chat = this.chat
+    if (!chat?.liveId) return
+    const body = text.trim()
+    if (!body) return
+    const sid = chat.liveId
+    const history = await this.gw.request<{ messages: HistoryMessage[] }>('session.history', { session_id: sid })
+    const msgs = history.messages ?? []
+    const userIdx = msgs.map((m, i) => (m.role === 'user' ? i : -1)).filter((i) => i >= 0)
+    const last = userIdx.length ? msgs[userIdx[userIdx.length - 1]] : undefined
+    if (!last || typeof last.row_id !== 'number') throw new Error('Could not find your last message to replace')
+    const ordinal = userIdx.length - 1
+    const cut = lastUserIndex(chat.transcript.items)
+    if (cut >= 0) chat.transcript.items.splice(cut)
+    addUserMessage(chat.transcript, body)
+    this.lastChatEventAt = Date.now()
+    this.editing = null
+    try {
+      await this.gw.request('prompt.submit', {
+        session_id: sid,
+        text: body,
+        truncate_before_row_id: last.row_id,
+        confirm_truncate: true,
+        ...(ordinal === 0 ? { confirm_empty_truncate: true } : {}),
+      })
+    } catch (e) {
+      chat.transcript.running = false
+      chat.transcript.items.push({ kind: 'notice', id: `err-${Date.now()}`, text: (e as Error).message, level: 'error' })
+      void this.join(true)
+    }
+  }
+
+  // ── steering ───────────────────────────────────────────────────────
+
+  /** Send a correction to the turn that is running right now. */
+  async steer(text: string) {
+    const chat = this.chat
+    const body = text.trim()
+    if (!chat?.liveId || !body) return
+    const res = await this.gw.request<{ status: string; text?: string }>('session.steer', { session_id: chat.liveId, text: body })
+    if (res.status === 'rejected') throw new Error("Hermes couldn't take that mid-turn. Send it again when it finishes.")
+    addUserMessage(chat.transcript, body, undefined, true)
+    this.lastChatEventAt = Date.now()
+  }
+
+  // ── model and reasoning ────────────────────────────────────────────
+
+  async modelOptions(): Promise<{ current: string; groups: { provider: string; name: string; models: string[] }[] }> {
+    const chat = this.chat
+    const sid = chat ? await this.ensureLive(chat) : undefined
+    const res = await this.gw.request<{ providers?: Record<string, unknown>[]; model?: string; provider?: string }>(
+      'model.options',
+      { session_id: sid },
+      60_000,
+    )
+    const groups = (res.providers ?? [])
+      .filter((p) => p.authenticated !== false && Array.isArray(p.models) && (p.models as unknown[]).length > 0)
+      .map((p) => ({ provider: String(p.slug), name: String(p.name || p.slug), models: (p.models as unknown[]).map(String), current: p.is_current === true }))
+      .sort((a, b) => Number(b.current) - Number(a.current))
+    if (chat && res.model) chat.info.model = res.model
+    if (chat && res.provider) chat.info.provider = res.provider
+    return { current: res.model ?? '', groups }
+  }
+
+  async setModel(choice: ModelChoice) {
+    const chat = this.chat
+    if (!chat) return
+    const sid = await this.ensureLive(chat)
+    const value = `${choice.model} --provider ${choice.provider} --session`
+    let res = await this.gw.request<{ confirm_required?: boolean; confirm_message?: string; deferred?: boolean; warning?: string }>(
+      'config.set',
+      { session_id: sid, key: 'model', value },
+      60_000,
+    )
+    if (res.confirm_required) {
+      if (!confirm(res.confirm_message || `Switch to ${choice.model}?`)) return
+      res = await this.gw.request('config.set', { session_id: sid, key: 'model', value, confirm_expensive_model: true }, 60_000)
+    }
+    chat.info.model = choice.model
+    chat.info.provider = choice.provider
+    this.flash(res.deferred ? `Switching to ${choice.model} after this turn` : `Model: ${choice.model}`)
+    if (res.warning) this.flash(res.warning)
+  }
+
+  async setReasoning(level: string) {
+    const chat = this.chat
+    if (!chat) return
+    const sid = await this.ensureLive(chat)
+    await this.gw.request('config.set', { session_id: sid, key: 'reasoning', value: level })
+    chat.info.reasoning = level
+    this.flash(`Reasoning: ${level}`)
+  }
+
+  // ── rename / delete ────────────────────────────────────────────────
+
+  async renameChat(storedId: string, title: string) {
+    const t = title.trim()
+    if (!t) return
+    await renameSession(storedId, t, this.profile)
+    const row = this.sessions.find((s) => s.id === storedId)
+    if (row) row.title = t
+    if (this.chat?.storedId === storedId) this.chat.title = t
+    this.scheduleSessionsRefresh()
+  }
+
+  async deleteChat(storedId: string) {
+    await deleteSession(storedId, this.profile)
+    this.sessions = this.sessions.filter((s) => s.id !== storedId)
+    if (this.chat?.storedId === storedId) {
+      this.chat = null
+      this.navigate('#/')
     }
     this.scheduleSessionsRefresh()
   }

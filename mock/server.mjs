@@ -76,7 +76,7 @@ const profileOf = (p) => (p && p.profile) || LAUNCH_PROFILE
 
 function newSession(title, messages = [], profile = LAUNCH_PROFILE) {
   const storedId = rid('20261106_')
-  const s = { storedId, profile, liveId: null, title, messages: [], running: false, status: 'idle', open: new Map(), sockets: new Set(), startedAt: now(), lastActive: now(), inflight: '', pendingImages: [] }
+  const s = { storedId, profile, rev: 0, model: 'mock-model', provider: 'local', reasoning: 'medium', steers: [], liveId: null, title, messages: [], running: false, status: 'idle', open: new Map(), sockets: new Set(), startedAt: now(), lastActive: now(), inflight: '', pendingImages: [] }
   for (const m of messages) addMessage(s, m)
   state.sessions.set(storedId, s)
   return s
@@ -142,7 +142,7 @@ function snapshot(s) {
     messages: s.messages,
     running: s.running,
     status: s.status,
-    info: { title: s.title, model: 'mock-model' },
+    info: { title: s.title, model: s.model, provider: s.provider, reasoning_effort: s.reasoning },
     inflight: s.running ? { assistant: s.inflight, streaming: true } : null,
     open_requests: [...s.open.values()].map((r) => ({ id: r.id, method: r.method, params: r.params })),
   }
@@ -199,6 +199,11 @@ async function runTurn(s, text, { streamOpts } = {}) {
   }
   s.pendingImages = []
   await stream(s, reply, streamOpts)
+  while (s.steers.length) {
+    const extra = `\n\n↪ Noted your correction: "${s.steers.shift()}".`
+    await stream(s, extra, streamOpts)
+    reply += extra
+  }
   addMessage(s, { role: 'assistant', text: reply, reasoning: 'Considering the request. Choosing an approach.' })
   s.running = false
   s.status = 'idle'
@@ -267,11 +272,57 @@ const methods = {
     const s = state.live.get(p.session_id)
     if (!s) throw rpcError(4007, 'session not found')
     if (s.running) throw rpcError(4009, 'session busy')
+    if (p.truncate_before_row_id != null) {
+      if (!p.confirm_truncate) throw rpcError(4029, 'truncation parameters require confirm_truncate=true')
+      const idx = s.messages.findIndex((m) => m.row_id === p.truncate_before_row_id)
+      if (idx < 0) throw rpcError(4018, 'truncation target not found')
+      if (idx === 0 && !p.confirm_empty_truncate) throw rpcError(4031, 'confirm_empty_truncate required')
+      s.messages.splice(idx)
+      state.truncations = (state.truncations || 0) + 1
+    }
     const text = String(p.text ?? '')
     addMessage(s, { role: 'user', text })
     if (!s.title) s.title = text.slice(0, 40)
     void runTurn(s, text)
     return { status: 'accepted' }
+  },
+  'session.steer': (ws, p) => {
+    const s = state.live.get(p.session_id)
+    if (!s || !s.running) return { status: 'rejected', text: p.text }
+    s.steers.push(String(p.text))
+    addMessage(s, { role: 'user', text: String(p.text), display_kind: 'steer' })
+    return { status: 'queued', text: p.text }
+  },
+  'model.options': (ws, p) => {
+    const s = state.live.get(p.session_id)
+    return {
+      model: s?.model, provider: s?.provider,
+      providers: [
+        { slug: 'local', name: 'Local llama.cpp', models: ['mock-model', 'Qwen3.8-Flash'], authenticated: true, is_current: s?.provider === 'local' },
+        { slug: 'openrouter', name: 'OpenRouter', models: ['big-expensive-model'], authenticated: true },
+        { slug: 'nokey', name: 'Needs key', models: ['hidden-model'], authenticated: false },
+      ],
+    }
+  },
+  'config.set': (ws, p) => {
+    const s = state.live.get(p.session_id)
+    if (!s) throw rpcError(4007, 'session not found')
+    if (p.key === 'model') {
+      const m = String(p.value).match(/^(\S+)(?:.*--provider (\S+))?/)
+      if (m[1] === 'big-expensive-model' && !p.confirm_expensive_model) {
+        return { key: 'model', confirm_required: true, confirm_message: 'big-expensive-model costs a lot. Switch anyway?' }
+      }
+      s.model = m[1]
+      if (m[2]) s.provider = m[2]
+      emit(s, 'session.info', { model: s.model, provider: s.provider, reasoning_effort: s.reasoning })
+      return { key: 'model', value: s.model }
+    }
+    if (p.key === 'reasoning') {
+      s.reasoning = String(p.value)
+      emit(s, 'session.info', { model: s.model, provider: s.provider, reasoning_effort: s.reasoning })
+      return { key: 'reasoning', value: s.reasoning }
+    }
+    throw rpcError(4002, `unsupported key ${p.key}`)
   },
   'session.interrupt': (ws, p) => {
     const s = state.live.get(p.session_id)
@@ -419,8 +470,13 @@ const server = http.createServer(async (req, res) => {
         s.muted = q.off !== '1'
         return json(res, 200, { muted: s.muted })
       }
-      case '/__mock/state':
-        return json(res, 200, { answers: state.answers, attachments: state.attachments, sockets: state.sockets.size })
+      case '/__mock/state': {
+        const s = findSession()
+        return json(res, 200, {
+          answers: state.answers, attachments: state.attachments, sockets: state.sockets.size, truncations: state.truncations || 0,
+          ...(s ? { session: { title: s.title, model: s.model, provider: s.provider, reasoning: s.reasoning, messages: s.messages } } : {}),
+        })
+      }
     }
     return json(res, 404, {})
   }
@@ -444,6 +500,29 @@ const server = http.createServer(async (req, res) => {
     const t = randomBytes(16).toString('hex')
     state.tickets.add(t)
     return json(res, 200, { ticket: t, ttl_seconds: 30 })
+  }
+  // Session rename / delete (dashboard REST with mutation identity).
+  const sm = path.match(/^\/api\/sessions\/([^/]+)(\/mutation-snapshot)?$/)
+  if (sm) {
+    const s = state.sessions.get(decodeURIComponent(sm[1]))
+    if (sm[2]) return json(res, 200, { session_id: sm[1], exists: !!s, runtime_revision: s?.rev ?? 0, runtime_generation: s ? 0 : null })
+    if (!s) return json(res, 404, { detail: 'not_found' })
+    if (req.method === 'PATCH') {
+      const body = await readBody(req)
+      if (!body.request_id || body.expected_revision !== s.rev) return json(res, 409, { detail: 'revision_conflict' })
+      s.title = String(body.title)
+      s.rev += 1
+      broadcast('sessions.changed', {})
+      return json(res, 200, { ok: true, title: s.title })
+    }
+    if (req.method === 'DELETE') {
+      if (!url.searchParams.get('request_id') || Number(url.searchParams.get('expected_revision')) !== s.rev) return json(res, 409, { detail: 'revision_conflict' })
+      if (s.running) return json(res, 409, { detail: 'session_busy' })
+      state.sessions.delete(s.storedId)
+      if (s.liveId) state.live.delete(s.liveId)
+      broadcast('sessions.changed', {})
+      return json(res, 200, { ok: true })
+    }
   }
   const filePath = url.searchParams.get('path') || ''
   const f = FILES[filePath]

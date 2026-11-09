@@ -3,9 +3,13 @@
   import Transcript from './Transcript.svelte'
   import PromptCard from './PromptCard.svelte'
   import Composer from './Composer.svelte'
+  import Sheet from './Sheet.svelte'
+  import ModelPicker from './ModelPicker.svelte'
+  import ChatActions from './ChatActions.svelte'
 
   let { chat }: { chat: ChatState } = $props()
   let menuOpen = $state(false)
+  let sheet = $state<'model' | 'actions' | null>(null)
   let pinRequest = $state(0)
 
   const myPrompts = $derived(app.prompts.filter((p) => chat.liveId && p.sessionId === chat.liveId))
@@ -25,9 +29,25 @@
 
 {#if menuOpen}
   <div class="menu" role="menu">
+    <button class="menu-item" onclick={() => { menuOpen = false; sheet = 'model' }} data-testid="model-button">
+      🧠 Model: <span class="mono">{chat.info.model || 'default'}</span>{#if chat.info.reasoning} · {chat.info.reasoning}{/if}
+    </button>
     <label><input type="checkbox" checked={app.settings.showThinking} onchange={(e) => app.setSetting('showThinking', e.currentTarget.checked)} /> Show thinking</label>
     <label><input type="checkbox" checked={app.settings.showTools} onchange={(e) => app.setSetting('showTools', e.currentTarget.checked)} /> Show tool calls</label>
+    {#if chat.storedId}
+      <button class="menu-item" onclick={() => { menuOpen = false; sheet = 'actions' }}>✏️ Rename or delete chat</button>
+    {/if}
   </div>
+{/if}
+
+{#if sheet === 'model'}
+  <Sheet title="Model & reasoning" onclose={() => (sheet = null)}>
+    <ModelPicker onclose={() => (sheet = null)} />
+  </Sheet>
+{:else if sheet === 'actions' && chat.storedId}
+  <Sheet title={chat.title || 'Chat'} onclose={() => (sheet = null)}>
+    <ChatActions storedId={chat.storedId} title={chat.title} onclose={() => (sheet = null)} />
+  </Sheet>
 {/if}
 
 {#if otherWaiting.length}
@@ -68,6 +88,8 @@
   .menu { display: flex; flex-direction: column; gap: 4px; padding: 6px 16px 10px; border-bottom: 1px solid var(--border); }
   .menu label { display: flex; align-items: center; gap: 10px; min-height: 40px; }
   .menu input { width: 20px; height: 20px; }
+  .menu-item { text-align: left; border: 0; background: transparent; min-height: 40px; padding: 0; font-size: 15px; color: var(--text); overflow-wrap: anywhere; }
+  .mono { font-family: var(--mono); font-size: 13px; }
   .wrap { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
   .error { margin: 12px; padding: 12px; border-radius: 12px; background: color-mix(in srgb, var(--danger) 14%, var(--bg-raised)); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   .dock { padding: 8px 8px 0; max-height: 60dvh; overflow-y: auto; width: 100%; max-width: 860px; margin: 0 auto; }
