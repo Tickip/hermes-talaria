@@ -9,6 +9,8 @@ import {
   logout as apiLogout,
   passwordLogin,
   renameSession,
+  pinSession,
+  listStoredSessions,
   deleteSession,
   type AuthProvider,
 } from '../core/api'
@@ -37,6 +39,7 @@ export interface SessionRow {
   startedAt: number
   messageCount: number
   source: string
+  pinned: boolean
 }
 
 export interface LiveSession {
@@ -56,13 +59,25 @@ export interface ChatState {
   error: string
   /** Model and reasoning effort Hermes reports for this chat. */
   info: ChatInfo
+  /** Messages queued to run after the current turn (shown under the transcript). */
+  queued: string[]
 }
 
 export interface ChatInfo {
   model: string
   provider: string
   reasoning: string
+  /** Approvals skipped for this chat only. */
+  yolo: boolean
+  /** Profile-wide approval mode: manual | smart | off. */
+  approvalMode: string
 }
+
+export const APPROVAL_MODES = [
+  { value: 'manual', label: 'Ask every time', detail: 'Hermes asks before any risky command.' },
+  { value: 'smart', label: 'Smart', detail: 'Low-risk commands run without asking; risky ones still ask.' },
+  { value: 'off', label: 'Never ask', detail: 'Everything runs without approval. Use with care.' },
+] as const
 
 export interface ModelChoice {
   provider: string
@@ -96,6 +111,7 @@ interface JoinResult {
   inflight?: { assistant?: string; streaming?: boolean } | null
   open_requests?: { id: string; method: string; params: Record<string, unknown> }[] | null
   pending_approval?: Record<string, unknown> | null
+  queued?: { user?: string } | null
 }
 
 const SETTINGS_KEY = 'talaria.settings'
@@ -116,14 +132,23 @@ function loadProfile(): string | null {
   }
 }
 
-function loadSettings() {
+export interface Settings {
+  showThinking: boolean
+  showTools: boolean
+  /** What typing while Hermes works does: correct the running turn, or send after it. */
+  busyMode: 'steer' | 'queue'
+}
+
+const DEFAULT_SETTINGS: Settings = { showThinking: true, showTools: true, busyMode: 'steer' }
+
+function loadSettings(): Settings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY)
-    if (raw) return { showThinking: true, showTools: true, ...JSON.parse(raw) }
+    if (raw) return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) }
   } catch {
     /* storage unavailable */
   }
-  return { showThinking: true, showTools: true }
+  return { ...DEFAULT_SETTINGS }
 }
 
 function parseRoute(hash: string): { view: 'list' } | { view: 'chat'; storedId: string | null } {
@@ -281,7 +306,8 @@ export class AppState {
       transcript: emptyTranscript(),
       loading: storedId !== null,
       error: '',
-      info: { model: '', provider: '', reasoning: '' },
+      info: { model: '', provider: '', reasoning: '', yolo: false, approvalMode: '' },
+      queued: [],
     }
     if (storedId && this.conn === 'open') void this.join(false)
   }
@@ -337,15 +363,23 @@ export class AppState {
     if (this.conn !== 'open') return
     const profileAtRequest = this.profile
     try {
-      const res = await this.gw.request<{ sessions: Record<string, unknown>[] }>('session.list', this.scoped({ limit: 500 }))
+      // Prefer the dashboard list (it carries pinned state); fall back to the gateway's.
+      let rows: Record<string, unknown>[]
+      try {
+        rows = (await listStoredSessions(this.profile)) as unknown as Record<string, unknown>[]
+      } catch {
+        const res = await this.gw.request<{ sessions: Record<string, unknown>[] }>('session.list', this.scoped({ limit: 500 }))
+        rows = res.sessions ?? []
+      }
       if (profileAtRequest !== this.profile) return
-      this.sessions = (res.sessions ?? []).map((r) => ({
+      this.sessions = rows.map((r) => ({
         id: String(r.id),
         title: String(r.title || ''),
         preview: String(r.preview || ''),
-        startedAt: Number(r.started_at || 0),
+        startedAt: Number(r.last_active || r.started_at || 0),
         messageCount: Number(r.message_count || 0),
         source: String(r.source || ''),
+        pinned: r.pinned === true,
       }))
       this.sessionsError = ''
     } catch (e) {
@@ -481,6 +515,11 @@ export class AppState {
     t.running = running
     if (!running) t.status = ''
 
+    // A message Hermes is holding to run after this turn.
+    const queuedText = res.queued?.user ?? ''
+    if (queuedText && !chat.queued.includes(queuedText)) chat.queued = [queuedText]
+    if (!queuedText && !running) chat.queued = []
+
     // The snapshot is authoritative: asks answered elsewhere while we were away disappear.
     let prompts = res.open_requests
       ? this.prompts.filter((p) => p.sessionId !== res.session_id)
@@ -539,6 +578,10 @@ export class AppState {
         // Hermes says some live updates were dropped: take a fresh snapshot.
         void this.join(true)
         return
+      }
+      // A queued message starts running: move it from the queue into the chat.
+      if (ev.type === 'message.start' && chat.queued.length && !chat.transcript.running) {
+        addUserMessage(chat.transcript, chat.queued.shift()!)
       }
       const { needsSnapshot } = applyEvent(chat.transcript, ev)
       if (needsSnapshot) {
@@ -614,6 +657,12 @@ export class AppState {
         refs.push(r.ref_text)
       }
     }
+    const submitted = [...refs, body].filter((t) => t.trim()).join('\n\n')
+    // While Hermes is busy, a normal send is queued to run after the current turn.
+    if (chat.transcript.running) {
+      await this.queuePrompt(chat, sid, submitted, body)
+      return
+    }
     addUserMessage(
       chat.transcript,
       body,
@@ -622,7 +671,6 @@ export class AppState {
       files.filter((f) => f.kind !== 'image').map((f) => f.name),
     )
     this.lastChatEventAt = Date.now()
-    const submitted = [...refs, body].filter((t) => t.trim()).join('\n\n')
     try {
       await this.gw.request('prompt.submit', { session_id: sid, text: submitted || ' ' })
     } catch (e) {
@@ -630,6 +678,122 @@ export class AppState {
       chat.transcript.items.push({ kind: 'notice', id: `err-${Date.now()}`, text: (e as Error).message, level: 'error' })
     }
     this.scheduleSessionsRefresh()
+  }
+
+  /** Queue a message to run after the current turn (Hermes holds the queue). */
+  async queue(text: string) {
+    const chat = this.chat
+    const body = text.trim()
+    if (!chat || !body) return
+    const sid = await this.ensureLive(chat)
+    await this.queuePrompt(chat, sid, body, body)
+  }
+
+  private async queuePrompt(chat: ChatState, sid: string, submitted: string, shown: string) {
+    const res = await this.gw.request<{ status?: string }>('prompt.submit', { session_id: sid, text: submitted, queued: true })
+    if (res?.status === 'queued') chat.queued.push(shown)
+    else {
+      // The turn ended in the meantime and this started right away.
+      addUserMessage(chat.transcript, shown)
+      this.lastChatEventAt = Date.now()
+    }
+  }
+
+  // ── slash commands ─────────────────────────────────────────────────
+
+  async completeSlash(text: string): Promise<{ items: { text: string; display: string; meta: string }[]; from: number }> {
+    const sid = this.chat?.liveId ?? undefined
+    const res = await this.gw.request<{ items?: { text: string; display?: string; meta?: string }[]; replace_from?: number | null }>(
+      'complete.slash',
+      { text, ...(sid ? { session_id: sid } : {}), ...(this.profile ? { profile: this.profile } : {}) },
+      10_000,
+    )
+    return {
+      items: (res.items ?? []).map((i) => ({ text: i.text, display: i.display || i.text, meta: i.meta || '' })),
+      from: typeof res.replace_from === 'number' ? res.replace_from : 0,
+    }
+  }
+
+  /**
+   * Run a slash command the way Hermes' own clients do: `slash.exec` first;
+   * if Hermes says it needs dispatching (4018), `command.dispatch` and act on
+   * its result type (show output, send a message, prefill the composer…).
+   */
+  async runSlash(line: string, depth = 0): Promise<void> {
+    const chat = this.chat
+    if (!chat) return
+    const notice = (text: string, level: 'info' | 'error' = 'info') => {
+      chat.transcript.items.push({ kind: 'notice', id: `cmd-${Date.now()}-${Math.random()}`, text, level, command: line })
+    }
+    if (depth > 2) return notice('Command alias loop detected', 'error')
+    const sid = await this.ensureLive(chat)
+    const name = line.replace(/^\//, '').split(/\s+/)[0]
+    const arg = line.includes(' ') ? line.slice(line.indexOf(' ') + 1).trim() : ''
+    try {
+      const r = await this.gw.request<{ output?: string; warning?: string }>('slash.exec', { session_id: sid, command: line }, 120_000)
+      notice([r.output || 'Done.', r.warning].filter(Boolean).join('\n\n'))
+      this.scheduleSessionsRefresh()
+      return
+    } catch (e) {
+      if (!(e instanceof RpcError && e.code === 4018)) return notice(`/${name} failed: ${(e as Error).message}`, 'error')
+    }
+    try {
+      const r = await this.gw.request<{ type?: string; output?: string; target?: string; message?: string; notice?: string; display?: string }>(
+        'command.dispatch',
+        { session_id: sid, name, ...(arg ? { arg } : {}) },
+        120_000,
+      )
+      switch (r.type) {
+        case 'alias':
+          if (r.target) return this.runSlash(r.target.startsWith('/') ? r.target : `/${r.target}`, depth + 1)
+          return
+        case 'send':
+          if (r.notice) notice(r.notice)
+          if (r.message) {
+            addUserMessage(chat.transcript, r.display || line)
+            this.lastChatEventAt = Date.now()
+            await this.gw.request('prompt.submit', { session_id: sid, text: r.message })
+          }
+          return
+        case 'prefill':
+          if (r.notice) notice(r.notice)
+          if (r.message) this.prefill = r.message
+          return
+        case 'skill':
+          return notice(r.display || r.output || `Loaded skill ${name}`)
+        default:
+          return notice(r.output || 'Done.')
+      }
+    } catch (e) {
+      notice(`/${name} failed: ${(e as Error).message}`, 'error')
+    }
+  }
+
+  /** Text a command asked to put in the composer (consumed by the composer). */
+  prefill = $state<string | null>(null)
+
+  // ── approvals ──────────────────────────────────────────────────────
+
+  async loadApprovalMode(): Promise<string> {
+    const res = await this.gw.request<{ value?: string }>('config.get', this.scoped({ key: 'approvals.mode' }))
+    const mode = String(res?.value || 'manual')
+    if (this.chat) this.chat.info.approvalMode = mode
+    return mode
+  }
+
+  async setApprovalMode(mode: string) {
+    await this.gw.request('config.set', this.scoped({ key: 'approvals.mode', value: mode }))
+    if (this.chat) this.chat.info.approvalMode = mode
+    this.flash(`Approvals: ${APPROVAL_MODES.find((m) => m.value === mode)?.label ?? mode}`)
+  }
+
+  async setChatYolo(on: boolean) {
+    const chat = this.chat
+    if (!chat) return
+    const sid = await this.ensureLive(chat)
+    const res = await this.gw.request<{ value?: string }>('config.set', { session_id: sid, key: 'yolo', value: on ? 'on' : 'off' })
+    chat.info.yolo = res?.value === undefined ? on : res.value === '1'
+    this.flash(chat.info.yolo ? 'This chat runs without asking for approval' : 'This chat asks for approval again')
   }
 
   /** Make sure the chat has a live Hermes session (creating one for a new chat). */
@@ -658,6 +822,8 @@ export class AppState {
     if (str(info.provider)) chat.info.provider = str(info.provider)
     if (str(info.reasoning_effort)) chat.info.reasoning = str(info.reasoning_effort)
     if (str(info.title) && !chat.title) chat.title = str(info.title)
+    if (typeof info.yolo === 'boolean') chat.info.yolo = info.yolo
+    if (str(info.approval_mode)) chat.info.approvalMode = str(info.approval_mode)
   }
 
   // ── edit / retry ───────────────────────────────────────────────────
@@ -774,6 +940,14 @@ export class AppState {
     this.scheduleSessionsRefresh()
   }
 
+  async togglePin(storedId: string) {
+    const row = this.sessions.find((s) => s.id === storedId)
+    const next = !row?.pinned
+    await pinSession(storedId, next, this.profile)
+    if (row) row.pinned = next
+    this.scheduleSessionsRefresh()
+  }
+
   async deleteChat(storedId: string) {
     await deleteSession(storedId, this.profile)
     this.sessions = this.sessions.filter((s) => s.id !== storedId)
@@ -796,7 +970,7 @@ export class AppState {
 
   // ── misc ───────────────────────────────────────────────────────────
 
-  setSetting(key: 'showThinking' | 'showTools', value: boolean) {
+  setSetting<K extends keyof Settings>(key: K, value: Settings[K]) {
     this.settings[key] = value
     try {
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.settings))

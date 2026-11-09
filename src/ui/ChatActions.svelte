@@ -29,6 +29,9 @@
 </script>
 
 {#if mode === 'menu'}
+  <button class="item" onclick={() => run(() => app.togglePin(storedId))} data-testid="pin-toggle">
+    {app.sessions.find((s) => s.id === storedId)?.pinned ? '📌 Unpin' : '📌 Pin to top'}
+  </button>
   <button class="item" onclick={startRename}>✏️ Rename</button>
   <button class="item danger" onclick={() => (mode = 'delete')}>🗑 Delete</button>
 {:else if mode === 'rename'}

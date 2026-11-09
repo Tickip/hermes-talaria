@@ -83,6 +83,11 @@
   </div>
 {:else if item.kind === 'tool'}
   {#if app.settings.showTools}<ToolRow tool={item} />{/if}
+{:else if item.command}
+  <div class="cmd-out" class:error={item.level === 'error'} data-testid="command-output">
+    <div class="cmd-line">{item.command}</div>
+    <div class="cmd-text">{item.text}</div>
+  </div>
 {:else}
   <div class="notice" class:error={item.level === 'error'}>{item.text}</div>
 {/if}
@@ -106,6 +111,10 @@
   .thinking summary { cursor: pointer; padding: 4px 0; color: var(--text-faint); list-style-position: inside; }
   .thinking-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; max-height: 40vh; overflow-y: auto; }
   .files { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+  .cmd-out { border: 1px solid var(--border); border-radius: 10px; background: var(--bg-sunken); overflow: hidden; }
+  .cmd-line { font-family: var(--mono); font-size: 13px; color: var(--accent); padding: 6px 10px; border-bottom: 1px solid var(--border); }
+  .cmd-text { font-family: var(--mono); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px 10px; max-height: 50vh; overflow-y: auto; }
+  .cmd-out.error .cmd-text { color: var(--danger); }
   .notice { align-self: center; font-size: 13px; color: var(--text-dim); text-align: center; padding: 4px 10px; }
   .notice.error { color: var(--danger); }
 </style>

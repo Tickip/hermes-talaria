@@ -43,10 +43,11 @@ test('retry the last message rewinds and runs it again', async ({ page, request 
   await send(page, 'first try')
   await expect(page.getByText('You said: "first try"')).toBeVisible()
   await page.getByTestId('retry-last').click()
+  const id = encodeURIComponent(await storedIdOf(page))
+  await expect.poll(async () => (await (await request.get(`/__mock/state?session=${id}`)).json()).truncations).toBe(1)
   await expect(page.locator('.working')).toHaveCount(0, { timeout: 10_000 })
   await expect(page.getByText('You said: "first try"')).toHaveCount(1)
-  const state = await (await request.get(`/__mock/state?session=${encodeURIComponent(await storedIdOf(page))}`)).json()
-  expect(state.truncations).toBe(1)
+  const state = await (await request.get(`/__mock/state?session=${id}`)).json()
   expect(state.session.messages.filter((m: { text: string }) => m.text === 'first try')).toHaveLength(1)
 })
 

@@ -176,14 +176,47 @@ async function mutationIdentity(id: string, profile: string | null) {
   return { request_id: uuid(), expected_revision: snap.runtime_revision, expected_generation: snap.runtime_generation ?? 0 }
 }
 
-export async function renameSession(id: string, title: string, profile: string | null): Promise<void> {
+async function patchSession(id: string, fields: Record<string, unknown>, profile: string | null, what: string) {
   const identity = await mutationIdentity(id, profile)
   const res = await api(`/api/sessions/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ title, ...identity, profile: profile || undefined }),
+    body: JSON.stringify({ ...fields, ...identity, profile: profile || undefined }),
   })
-  await jsonOrThrow<unknown>(res, 'Renaming chat')
+  await jsonOrThrow<unknown>(res, what)
+}
+
+export async function renameSession(id: string, title: string, profile: string | null): Promise<void> {
+  await patchSession(id, { title }, profile, 'Renaming chat')
+}
+
+/** Pinned chats are stored by Hermes, so they match the desktop app. */
+export async function pinSession(id: string, pinned: boolean, profile: string | null): Promise<void> {
+  await patchSession(id, { pinned }, profile, pinned ? 'Pinning chat' : 'Unpinning chat')
+}
+
+export interface StoredSessionRow {
+  id: string
+  title?: string | null
+  preview?: string | null
+  started_at?: number | null
+  last_active?: number | null
+  message_count?: number | null
+  source?: string | null
+  pinned?: boolean
+}
+
+/** The dashboard's session list (includes pinned state), newest activity first. */
+export async function listStoredSessions(profile: string | null, max = 500): Promise<StoredSessionRow[]> {
+  const out: StoredSessionRow[] = []
+  for (let offset = 0; offset < max; offset += 100) {
+    const q = new URLSearchParams({ limit: '100', offset: String(offset), order: 'recent', ...(profile ? { profile } : {}) })
+    const res = await api(`/api/sessions?${q}`)
+    const page = await jsonOrThrow<{ sessions: StoredSessionRow[]; total?: number }>(res, 'Loading chats')
+    out.push(...(page.sessions ?? []))
+    if ((page.sessions ?? []).length < 100 || (page.total != null && out.length >= page.total)) break
+  }
+  return out
 }
 
 export async function deleteSession(id: string, profile: string | null): Promise<void> {

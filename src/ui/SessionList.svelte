@@ -16,10 +16,13 @@
       return { ...s, live, sortKey: Math.max(s.startedAt, live?.lastActive ?? 0) }
     })
     const filtered = q ? list.filter((r) => (r.title + ' ' + r.preview).toLowerCase().includes(q)) : list
+    // Pinned first, then chats waiting on you, then most recent.
     return filtered.sort((a, b) => {
+      const pa = a.pinned ? 1 : 0
+      const pb = b.pinned ? 1 : 0
       const wa = a.live?.status === 'waiting' ? 1 : 0
       const wb = b.live?.status === 'waiting' ? 1 : 0
-      return wb - wa || b.sortKey - a.sortKey
+      return pb - pa || wb - wa || b.sortKey - a.sortKey
     })
   })
 
@@ -78,7 +81,7 @@
     <div class="row" data-testid="session-row">
     <a class="row-link" href={`#/s/${encodeURIComponent(row.id)}`}>
       <div class="row-main">
-        <div class="row-title">{row.title || row.preview || 'Untitled chat'}</div>
+        <div class="row-title">{#if row.pinned}<span class="pin" aria-label="Pinned">📌</span>{/if}{row.title || row.preview || 'Untitled chat'}</div>
         {#if row.title && row.preview}<div class="row-preview">{row.preview}</div>{/if}
       </div>
       <div class="row-side">
@@ -129,6 +132,7 @@
   .row-preview { font-size: 14px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
   .row-side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
   .more { border: 0; background: transparent; color: var(--text-faint); font-size: 20px; min-width: 40px; min-height: 44px; }
+  .pin { font-size: 12px; margin-right: 4px; }
   .time { font-size: 12px; color: var(--text-faint); white-space: nowrap; }
   .fab { position: fixed; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); border-radius: 999px; padding: 12px 20px; box-shadow: 0 6px 20px rgba(0,0,0,.35); }
 </style>

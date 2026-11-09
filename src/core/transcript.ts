@@ -48,6 +48,8 @@ export interface NoticeItem {
   id: string
   text: string
   level: 'info' | 'error'
+  /** Set for slash-command output: shown as a block under the command line. */
+  command?: string
 }
 
 export type Item = UserItem | AssistantItem | ToolItem | NoticeItem

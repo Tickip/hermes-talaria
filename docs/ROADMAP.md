@@ -22,15 +22,15 @@ Status: ☐ planned · ◐ in progress · ☑ done
 | 6 | Send any file | PDFs, text, code (`file.attach`, `pdf.attach`), not just pictures. | ☑ |
 | 6b | Paste or drop pictures into the message box | Screenshots and copied images attach instantly. | ☑ |
 
-## Medium
+## Medium (done in 0.5.0)
 
 | # | Feature | Notes | Status |
 |---|---|---|---|
-| 9 | Queue a message while Hermes is busy | Sent automatically when the turn ends. | ☐ |
-| 10 | Approval mode switch | See/change how cautious Hermes is for a chat or profile (`approvals.mode`). | ☐ |
-| 11 | Slash commands with autocomplete | The same `/commands` as the CLI. | ☐ |
-| 12 | Search inside a chat | Find and jump to a match. | ☐ |
-| 13 | Pinned chats | Keep chosen chats at the top of the list. | ☐ |
+| 9 | Queue a message while Hermes is busy | Sent automatically when the turn ends. | ☑ |
+| 10 | Approval mode switch | See/change how cautious Hermes is for a chat or profile (`approvals.mode`). | ☑ |
+| 11 | Slash commands with autocomplete | The same `/commands` as the CLI. | ☑ |
+| 12 | Search inside a chat | Find and jump to a match. | ☑ |
+| 13 | Pinned chats | Keep chosen chats at the top of the list. | ☑ |
 
 ## Bigger
 
@@ -45,6 +45,7 @@ Status: ☐ planned · ◐ in progress · ☑ done
 
 | Version | Change |
 |---|---|
+| 0.5.0 | Queue messages while busy, approval mode and per-chat skip, slash commands with suggestions, search in a chat, pinned chats |
 | 0.4.0 | Paste/drop pictures, send any file (PDFs, text, code), drafts that survive, timestamps, copy a reply |
 | 0.3.1 | Chat names can be cleared (the rename box no longer refills itself) |
 | 0.3.0 | Rename/delete chats, retry/edit last message, model and reasoning picker per chat, steer a running turn |

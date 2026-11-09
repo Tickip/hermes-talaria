@@ -113,12 +113,66 @@
     queueMicrotask(autosize)
   }
 
-  const steering = $derived(running && app.editing === null && text.trim().length > 0 && files.length === 0)
+  // Typing while Hermes works: either correct the running turn or queue for after it.
+  const busyText = $derived(running && app.editing === null && text.trim().length > 0 && !text.trimStart().startsWith('/'))
+  const steering = $derived(busyText && files.length === 0 && app.settings.busyMode === 'steer')
+  const queueing = $derived(busyText && (files.length > 0 || app.settings.busyMode === 'queue'))
+
+  // A command (e.g. /undo) can ask to put text into the box.
+  $effect(() => {
+    const p = app.prefill
+    if (p !== null) {
+      text = p
+      app.prefill = null
+      queueMicrotask(() => {
+        autosize()
+        ta?.focus()
+      })
+    }
+  })
+
+  // ── slash command suggestions ──
+  let suggestions = $state<{ text: string; display: string; meta: string }[]>([])
+  let replaceFrom = 0
+  let suggestTimer: ReturnType<typeof setTimeout> | null = null
+  let suggestSeq = 0
+  function updateSuggestions() {
+    if (suggestTimer) clearTimeout(suggestTimer)
+    const value = text
+    if (!value.startsWith('/') || value.includes('\n') || app.conn !== 'open') {
+      suggestions = []
+      return
+    }
+    const seq = ++suggestSeq
+    suggestTimer = setTimeout(async () => {
+      try {
+        const r = await app.completeSlash(value)
+        if (seq === suggestSeq && text === value) {
+          suggestions = r.items.slice(0, 8)
+          replaceFrom = r.from
+        }
+      } catch {
+        if (seq === suggestSeq) suggestions = []
+      }
+    }, 120)
+  }
+  function applySuggestion(s: { text: string }) {
+    text = text.slice(0, replaceFrom) + s.text
+    if (!text.endsWith(' ')) text += ' '
+    suggestions = []
+    queueMicrotask(() => {
+      autosize()
+      ta?.focus()
+      updateSuggestions()
+    })
+  }
 
   async function send() {
     if (busy || (!text.trim() && files.length === 0)) return
-    // Decide the mode before clearing the box: `steering` depends on the text.
-    const mode = app.editing !== null ? 'edit' : steering ? 'steer' : 'send'
+    // Decide the mode before clearing the box: it depends on the text.
+    const isCommand = text.trimStart().startsWith('/') && files.length === 0 && app.editing === null
+    const mode = app.editing !== null ? 'edit' : isCommand ? 'command' : steering ? 'steer' : queueing && files.length === 0 ? 'queue' : 'send'
+    suggestions = []
     busy = true
     const body = text
     text = ''
@@ -127,6 +181,11 @@
       if (mode === 'edit') {
         onsent()
         await app.rewindLast(body)
+      } else if (mode === 'command') {
+        onsent()
+        await app.runSlash(body.trim())
+      } else if (mode === 'queue') {
+        await app.queue(body)
       } else if (mode === 'steer') {
         await app.steer(body)
       } else {
@@ -167,8 +226,24 @@
       ✏️ Editing your last message — sending replaces it and everything after.
       <button onclick={cancelEdit}>Cancel</button>
     </div>
-  {:else if steering}
-    <div class="mode">↪ Hermes is working — this will be sent as a correction to the current turn.</div>
+  {:else if busyText}
+    <div class="mode busy" data-testid="busy-mode">
+      <span>Hermes is working —</span>
+      <span class="seg">
+        <button class:on={steering} disabled={files.length > 0} onclick={() => app.setSetting('busyMode', 'steer')}>↪ Correct now</button>
+        <button class:on={queueing} onclick={() => app.setSetting('busyMode', 'queue')}>⏭ Send after</button>
+      </span>
+    </div>
+  {/if}
+  {#if suggestions.length}
+    <div class="suggest" role="listbox" aria-label="Commands" data-testid="slash-suggestions">
+      {#each suggestions as s (s.text)}
+        <button role="option" aria-selected="false" onclick={() => applySuggestion(s)}>
+          <span class="cmd">{s.display}</span>
+          {#if s.meta}<span class="meta">{s.meta}</span>{/if}
+        </button>
+      {/each}
+    </div>
   {/if}
   {#if files.length}
     <div class="pending" data-testid="pending-files">
@@ -191,7 +266,7 @@
     <textarea
       bind:this={ta}
       bind:value={text}
-      oninput={() => { autosize(); saveDraft() }}
+      oninput={() => { autosize(); saveDraft(); updateSuggestions() }}
       onpaste={onPaste}
       rows="1"
       placeholder="Message Hermes"
@@ -204,9 +279,10 @@
       <button
         class="send"
         class:steer-btn={steering}
-        aria-label={steering ? 'Steer' : 'Send'}
+        class:queue-btn={queueing}
+        aria-label={steering ? 'Steer' : queueing ? 'Send after' : 'Send'}
         disabled={busy || (!text.trim() && !files.length)}
-        onclick={send}>{steering ? '↪' : '↑'}</button>
+        onclick={send}>{steering ? '↪' : queueing ? '⏭' : '↑'}</button>
     {/if}
   </div>
 </div>
@@ -221,6 +297,17 @@
   .mode { max-width: 860px; margin: 0 auto 6px; font-size: 13px; color: var(--text-dim); display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 6px; }
   .mode button { border: 0; background: transparent; color: var(--accent); font-size: 13px; min-height: 32px; }
   .send.steer-btn { background: var(--ok); color: #fff; }
+  .send.queue-btn { background: var(--text-dim); color: var(--bg); font-size: 18px; }
+  .mode.busy { justify-content: flex-start; flex-wrap: wrap; }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 999px; overflow: hidden; }
+  .seg button { border: 0; background: transparent; color: var(--text-dim); padding: 4px 10px; min-height: 30px; font-size: 13px; }
+  .seg button.on { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--text); }
+  .seg button:disabled { opacity: .4; }
+  .suggest { max-width: 860px; margin: 0 auto 6px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-raised); max-height: 40dvh; overflow-y: auto; }
+  .suggest button { display: flex; flex-direction: column; align-items: flex-start; width: 100%; border: 0; background: transparent; padding: 8px 12px; min-height: 44px; text-align: left; }
+  .suggest button:active { background: var(--bg); }
+  .suggest .cmd { font-family: var(--mono); font-size: 14px; }
+  .suggest .meta { font-size: 12px; color: var(--text-dim); }
   .send.stop { background: var(--danger); color: #fff; font-size: 16px; }
   .pending { display: flex; gap: 8px; padding: 6px 4px 8px; overflow-x: auto; max-width: 860px; margin: 0 auto; }
   .pfile { position: relative; flex: none; display: flex; align-items: center; gap: 6px; height: 64px; padding: 0 28px 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-raised); max-width: 220px; }

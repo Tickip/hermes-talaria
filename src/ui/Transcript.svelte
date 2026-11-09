@@ -13,6 +13,7 @@
   import { tick, untrack } from 'svelte'
   import { lastUserIndex, type Item } from '../core/transcript'
   import MessageItem from './MessageItem.svelte'
+  import { app } from './app.svelte'
 
   let {
     items,
@@ -20,7 +21,18 @@
     running,
     status,
     pinRequest,
-  }: { items: Item[]; loading: boolean; running: boolean; status: string; pinRequest: number } = $props()
+    queued = [],
+    focus = null,
+  }: {
+    items: Item[]
+    loading: boolean
+    running: boolean
+    status: string
+    pinRequest: number
+    queued?: string[]
+    /** Search: the row to reveal and highlight (seq changes on every request). */
+    focus?: { id: string; seq: number } | null
+  } = $props()
 
   const PAGE = 60
   const PIN_SLOP = 8
@@ -116,6 +128,23 @@
     void pinRequest
     if (!loading) untrack(() => tick().then(pin))
   })
+
+  // Search: reveal the requested row (loading older rows if needed) and stop following the bottom.
+  $effect(() => {
+    const f = focus
+    if (!f) return
+    untrack(async () => {
+      const index = items.findIndex((i) => i.id === f.id)
+      if (index < 0) return
+      if (start > index) start = Math.max(0, index - 10)
+      await tick()
+      const el = scroller?.querySelector(`[data-item-id="${CSS.escape(f.id)}"]`)
+      if (!el) return
+      pinned = false
+      el.scrollIntoView({ block: 'center' })
+      lastTop = scroller.scrollTop
+    })
+  })
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -138,7 +167,11 @@
       <div class="older">Loading earlier messages…</div>
     {/if}
     {#each visible as item (item.id)}
-      <MessageItem {item} isLastUser={item.id === lastUserId} {running} />
+      {#if !(item.kind === 'tool' && !app.settings.showTools)}
+        <div class="row" class:hit={focus?.id === item.id} data-item-id={item.id}>
+          <MessageItem {item} isLastUser={item.id === lastUserId} {running} />
+        </div>
+      {/if}
     {/each}
     {#if running}
       <div class="working" aria-live="polite"><span class="spinner"></span> {status || 'Working…'}</div>
@@ -146,6 +179,12 @@
     {#if loading}
       <div class="working"><span class="spinner"></span> Loading chat…</div>
     {/if}
+    {#each queued as q, i (i)}
+      <div class="queued" data-testid="queued-msg">
+        <div class="qlabel">⏭ Queued — runs after this turn</div>
+        <div class="qtext">{q}</div>
+      </div>
+    {/each}
   </div>
 </div>
 
@@ -158,6 +197,11 @@
 <style>
   .scroller { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
   .content { padding: 12px 12px 48px; display: flex; flex-direction: column; gap: 12px; max-width: 860px; margin: 0 auto; }
+  .row { display: flex; flex-direction: column; gap: 12px; border-radius: 12px; transition: background-color .3s; }
+  .row.hit { background: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 16%, transparent); }
+  .queued { align-self: flex-end; max-width: 88%; border: 1px dashed var(--border); border-radius: var(--radius) var(--radius) 4px var(--radius); padding: 8px 12px; opacity: .85; overflow-anchor: none; }
+  .qlabel { font-size: 12px; color: var(--text-dim); margin-bottom: 2px; }
+  .qtext { white-space: pre-wrap; overflow-wrap: anywhere; }
   .older { text-align: center; color: var(--text-faint); font-size: 13px; padding: 8px; overflow-anchor: none; }
   .working { color: var(--text-dim); font-size: 14px; display: flex; align-items: center; gap: 8px; padding: 2px 4px; overflow-anchor: none; }
   .jump { position: absolute; left: 50%; transform: translateX(-50%); bottom: 12px; z-index: 5; border: 1px solid var(--border); background: var(--bg-raised); color: var(--text); border-radius: 999px; padding: 8px 16px; min-height: 40px; box-shadow: 0 4px 14px rgba(0,0,0,.3); font-size: 14px; }

@@ -1,15 +1,61 @@
 <script lang="ts">
   import { app, type ChatState } from './app.svelte'
+  import { untrack } from 'svelte'
   import Transcript from './Transcript.svelte'
   import PromptCard from './PromptCard.svelte'
   import Composer from './Composer.svelte'
   import Sheet from './Sheet.svelte'
   import ModelPicker from './ModelPicker.svelte'
   import ChatActions from './ChatActions.svelte'
+  import Approvals from './Approvals.svelte'
+  import type { Item } from '../core/transcript'
 
   let { chat }: { chat: ChatState } = $props()
   let menuOpen = $state(false)
-  let sheet = $state<'model' | 'actions' | null>(null)
+  let sheet = $state<'model' | 'actions' | 'approvals' | null>(null)
+
+  // ── search inside this chat ──
+  let searching = $state(false)
+  let query = $state('')
+  let hitIndex = $state(0)
+  let focus = $state<{ id: string; seq: number } | null>(null)
+  let searchInput = $state<HTMLInputElement | null>(null)
+
+  function searchable(i: Item): string {
+    if (i.kind === 'user') return i.text
+    if (i.kind === 'assistant') return i.text
+    if (i.kind === 'tool') return `${i.name} ${i.context}`
+    return i.text
+  }
+  const hits = $derived.by(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return [] as string[]
+    return chat.transcript.items.filter((i) => searchable(i).toLowerCase().includes(q)).map((i) => i.id)
+  })
+  function show(index: number) {
+    if (!hits.length) return
+    hitIndex = ((index % hits.length) + hits.length) % hits.length
+    focus = { id: hits[hitIndex], seq: (focus?.seq ?? 0) + 1 }
+  }
+  $effect(() => {
+    // New query: jump to the newest match. Only the query text drives this
+    // (new messages arriving must not move the reader's search position).
+    void query
+    untrack(() => {
+      if (hits.length) show(hits.length - 1)
+      else focus = null
+    })
+  })
+  function openSearch() {
+    menuOpen = false
+    searching = true
+    queueMicrotask(() => searchInput?.focus())
+  }
+  function closeSearch() {
+    searching = false
+    query = ''
+    focus = null
+  }
   let pinRequest = $state(0)
 
   const myPrompts = $derived(app.prompts.filter((p) => chat.liveId && p.sessionId === chat.liveId))
@@ -24,6 +70,7 @@
     {chat.title || 'Chat'}
     {#if app.profile}<span class="profile-sub">{app.profileLabel()}</span>{/if}
   </div>
+  <button class="icon-btn" aria-label="Search in chat" onclick={() => (searching ? closeSearch() : openSearch())}>🔍</button>
   <button class="icon-btn" aria-label="View options" aria-expanded={menuOpen} onclick={() => (menuOpen = !menuOpen)}>⋮</button>
 </header>
 
@@ -34,8 +81,11 @@
     </button>
     <label><input type="checkbox" checked={app.settings.showThinking} onchange={(e) => app.setSetting('showThinking', e.currentTarget.checked)} /> Show thinking</label>
     <label><input type="checkbox" checked={app.settings.showTools} onchange={(e) => app.setSetting('showTools', e.currentTarget.checked)} /> Show tool calls</label>
+    <button class="menu-item" onclick={() => { menuOpen = false; sheet = 'approvals' }} data-testid="approvals-button">
+      🛡 Approvals{#if chat.info.yolo} · <span class="warn">skipped in this chat</span>{:else if chat.info.approvalMode} · {chat.info.approvalMode}{/if}
+    </button>
     {#if chat.storedId}
-      <button class="menu-item" onclick={() => { menuOpen = false; sheet = 'actions' }}>✏️ Rename or delete chat</button>
+      <button class="menu-item" onclick={() => { menuOpen = false; sheet = 'actions' }}>✏️ Rename, pin or delete chat</button>
     {/if}
   </div>
 {/if}
@@ -44,10 +94,31 @@
   <Sheet title="Model & reasoning" onclose={() => (sheet = null)}>
     <ModelPicker onclose={() => (sheet = null)} />
   </Sheet>
+{:else if sheet === 'approvals'}
+  <Sheet title="Approvals" onclose={() => (sheet = null)}>
+    <Approvals />
+  </Sheet>
 {:else if sheet === 'actions' && chat.storedId}
   <Sheet title={chat.title || 'Chat'} onclose={() => (sheet = null)}>
     <ChatActions storedId={chat.storedId} title={chat.title} onclose={() => (sheet = null)} />
   </Sheet>
+{/if}
+
+{#if searching}
+  <div class="searchbar" data-testid="search-bar">
+    <input
+      bind:this={searchInput}
+      bind:value={query}
+      type="search"
+      placeholder="Search this chat"
+      aria-label="Search this chat"
+      onkeydown={(e) => { if (e.key === 'Enter') show(hitIndex - 1); if (e.key === 'Escape') closeSearch() }}
+    />
+    <span class="count" data-testid="search-count">{query.trim() ? (hits.length ? `${hitIndex + 1}/${hits.length}` : '0') : ''}</span>
+    <button class="icon-btn" aria-label="Previous match" disabled={!hits.length} onclick={() => show(hitIndex - 1)}>↑</button>
+    <button class="icon-btn" aria-label="Next match" disabled={!hits.length} onclick={() => show(hitIndex + 1)}>↓</button>
+    <button class="icon-btn" aria-label="Close search" onclick={closeSearch}>✕</button>
+  </div>
 {/if}
 
 {#if otherWaiting.length}
@@ -69,6 +140,8 @@
     running={chat.transcript.running}
     status={chat.transcript.status}
     {pinRequest}
+    queued={chat.queued}
+    {focus}
   />
 </div>
 
@@ -93,6 +166,10 @@
   .menu label { display: flex; align-items: center; gap: 10px; min-height: 40px; }
   .menu input { width: 20px; height: 20px; }
   .menu-item { text-align: left; border: 0; background: transparent; min-height: 40px; padding: 0; font-size: 15px; color: var(--text); overflow-wrap: anywhere; }
+  .warn { color: var(--warn); }
+  .searchbar { display: flex; align-items: center; gap: 2px; padding: 6px 4px 6px 12px; border-bottom: 1px solid var(--border); }
+  .searchbar input { flex: 1; min-width: 0; background: var(--bg-raised); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; font-size: 16px; }
+  .count { font-size: 13px; color: var(--text-dim); min-width: 40px; text-align: center; }
   .mono { font-family: var(--mono); font-size: 13px; }
   .wrap { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
   .error { margin: 12px; padding: 12px; border-radius: 12px; background: color-mix(in srgb, var(--danger) 14%, var(--bg-raised)); display: flex; align-items: center; justify-content: space-between; gap: 12px; }

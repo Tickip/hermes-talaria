@@ -56,6 +56,7 @@ function reset() {
     answers: [],
     attachments: [],
     seq: 0,
+    approvalModes: {},
   }
   const s = newSession('Welcome to the mock', [
     { role: 'user', text: 'Hi Hermes' },
@@ -76,7 +77,7 @@ const profileOf = (p) => (p && p.profile) || LAUNCH_PROFILE
 
 function newSession(title, messages = [], profile = LAUNCH_PROFILE) {
   const storedId = rid('20261106_')
-  const s = { storedId, profile, rev: 0, model: 'mock-model', provider: 'local', reasoning: 'medium', steers: [], liveId: null, title, messages: [], running: false, status: 'idle', open: new Map(), sockets: new Set(), startedAt: now(), lastActive: now(), inflight: '', pendingImages: [] }
+  const s = { storedId, profile, rev: 0, model: 'mock-model', provider: 'local', reasoning: 'medium', steers: [], queue: [], pinned: false, yolo: false, liveId: null, title, messages: [], running: false, status: 'idle', open: new Map(), sockets: new Set(), startedAt: now(), lastActive: now(), inflight: '', pendingImages: [] }
   for (const m of messages) addMessage(s, m)
   state.sessions.set(storedId, s)
   return s
@@ -142,7 +143,8 @@ function snapshot(s) {
     messages: s.messages,
     running: s.running,
     status: s.status,
-    info: { title: s.title, model: s.model, provider: s.provider, reasoning_effort: s.reasoning },
+    info: { title: s.title, model: s.model, provider: s.provider, reasoning_effort: s.reasoning, yolo: s.yolo, approval_mode: state.approvalModes[s.profile] || 'manual' },
+    queued: s.queue.length ? { user: s.queue[0] } : null,
     inflight: s.running ? { assistant: s.inflight, streaming: true } : null,
     open_requests: [...s.open.values()].map((r) => ({ id: r.id, method: r.method, params: r.params })),
   }
@@ -213,6 +215,12 @@ async function runTurn(s, rawText, { streamOpts } = {}) {
   s.inflight = ''
   emit(s, 'message.complete', { text: reply, status: 'complete' })
   broadcast('sessions.changed', {})
+  // Hermes runs queued messages one after another.
+  if (s.queue.length) {
+    const next = s.queue.shift()
+    addMessage(s, { role: 'user', text: next })
+    void runTurn(s, next)
+  }
 }
 
 function longReply(paragraphs) {
@@ -289,6 +297,10 @@ const methods = {
   'prompt.submit': (ws, p) => {
     const s = state.live.get(p.session_id)
     if (!s) throw rpcError(4007, 'session not found')
+    if (s.running && p.queued) {
+      s.queue.push(String(p.text ?? ''))
+      return { status: 'queued' }
+    }
     if (s.running) throw rpcError(4009, 'session busy')
     if (p.truncate_before_row_id != null) {
       if (!p.confirm_truncate) throw rpcError(4029, 'truncation parameters require confirm_truncate=true')
@@ -322,9 +334,51 @@ const methods = {
       ],
     }
   },
-  'config.set': (ws, p) => {
+  'config.get': (ws, p) => {
+    if (p.key === 'approvals.mode') return { value: state.approvalModes[profileOf(p)] || 'manual' }
+    throw rpcError(4002, `unsupported key ${p.key}`)
+  },
+  'complete.slash': (ws, p) => {
+    const text = String(p.text || '')
+    const catalog = [
+      ['/help', 'List commands'], ['/title', 'Rename this chat'], ['/usage', 'Token usage'],
+      ['/joke', 'Ask for a joke (skill)'], ['/draft', 'Start a draft in the box'],
+    ]
+    if (text.includes(' ')) return { items: [], replace_from: 0 }
+    return { items: catalog.filter(([c]) => c.startsWith(text)).map(([c, m]) => ({ text: c, display: c, meta: m })), replace_from: 0 }
+  },
+  'slash.exec': (ws, p) => {
     const s = state.live.get(p.session_id)
     if (!s) throw rpcError(4007, 'session not found')
+    const [cmd, ...rest] = String(p.command).trim().split(/\s+/)
+    if (cmd === '/help') return { output: 'Commands:\n  /help   list commands\n  /title  rename this chat\n  /usage  token usage' }
+    if (cmd === '/usage') return { output: 'Tokens this session: 1234 in / 567 out' }
+    if (cmd === '/title') {
+      s.title = rest.join(' ')
+      broadcast('sessions.changed', {})
+      return { output: `Title set: ${s.title}` }
+    }
+    if (cmd === '/joke' || cmd === '/draft') throw rpcError(4018, 'dispatch required')
+    throw rpcError(4040, `unknown command ${cmd}`)
+  },
+  'command.dispatch': (ws, p) => {
+    if (p.name === 'joke') return { type: 'send', message: 'Tell me a short joke please', display: '/joke' }
+    if (p.name === 'draft') return { type: 'prefill', message: 'Dear Hermes, ', notice: 'Draft started' }
+    throw rpcError(4040, 'unknown command')
+  },
+  'config.set': (ws, p) => {
+    if (p.key === 'approvals.mode') {
+      if (!['manual', 'smart', 'off'].includes(p.value)) throw rpcError(4002, 'unknown approval mode')
+      state.approvalModes[profileOf(p)] = p.value
+      return { key: 'approvals.mode', value: p.value }
+    }
+    const s = state.live.get(p.session_id)
+    if (!s) throw rpcError(4007, 'session not found')
+    if (p.key === 'yolo') {
+      s.yolo = ['on', '1', 'true', 'yes'].includes(String(p.value))
+      emit(s, 'session.info', { model: s.model, provider: s.provider, reasoning_effort: s.reasoning, yolo: s.yolo })
+      return { key: 'yolo', value: s.yolo ? '1' : '0', scope: 'session' }
+    }
     if (p.key === 'model') {
       const m = String(p.value).match(/^(\S+)(?:.*--provider (\S+))?/)
       if (m[1] === 'big-expensive-model' && !p.confirm_expensive_model) {
@@ -519,6 +573,18 @@ const server = http.createServer(async (req, res) => {
     state.tickets.add(t)
     return json(res, 200, { ticket: t, ttl_seconds: 30 })
   }
+  // Session list as the dashboard serves it (includes pinned).
+  if (path === '/api/sessions' && req.method === 'GET') {
+    const profile = url.searchParams.get('profile') || LAUNCH_PROFILE
+    const limit = Number(url.searchParams.get('limit') || 20)
+    const offset = Number(url.searchParams.get('offset') || 0)
+    const all = [...state.sessions.values()].filter((s) => s.profile === profile).sort((a, b) => b.lastActive - a.lastActive)
+    const page = all.slice(offset, offset + limit).map((s) => ({
+      id: s.storedId, title: s.title || null, preview: s.messages.find((m) => m.role === 'user')?.text ?? '',
+      started_at: s.startedAt, last_active: s.lastActive, message_count: s.messages.length, source: 'tui', pinned: s.pinned,
+    }))
+    return json(res, 200, { sessions: page, total: all.length, limit, offset })
+  }
   // Session rename / delete (dashboard REST with mutation identity).
   const sm = path.match(/^\/api\/sessions\/([^/]+)(\/mutation-snapshot)?$/)
   if (sm) {
@@ -528,7 +594,8 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'PATCH') {
       const body = await readBody(req)
       if (!body.request_id || body.expected_revision !== s.rev) return json(res, 409, { detail: 'revision_conflict' })
-      s.title = String(body.title)
+      if (body.title !== undefined && body.title !== null) s.title = String(body.title)
+      if (typeof body.pinned === 'boolean') s.pinned = body.pinned
       s.rev += 1
       broadcast('sessions.changed', {})
       return json(res, 200, { ok: true, title: s.title })
