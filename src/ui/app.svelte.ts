@@ -129,6 +129,9 @@ export class AppState {
   private activeTimer: ReturnType<typeof setInterval> | null = null
   private refreshSessionsTimer: ReturnType<typeof setTimeout> | null = null
   private lastRejoin = 0
+  /** Last time a live event for the open chat arrived (or we sent something). */
+  private lastChatEventAt = 0
+  private watchdogTimer: ReturnType<typeof setInterval> | null = null
   private joinSeq = 0
 
   constructor() {
@@ -191,6 +194,20 @@ export class AppState {
         if (document.visibilityState === 'visible' && this.conn === 'open') void this.refreshActive()
       }, 10_000)
     }
+    if (!this.watchdogTimer) this.watchdogTimer = setInterval(() => this.watchdog(), 2_000)
+  }
+
+  /**
+   * Self-healing for missed live updates: if a turn looks stuck (running, but
+   * nothing has arrived for a while) re-join to fetch the server's snapshot —
+   * the same thing leaving and re-entering the chat does by hand.
+   */
+  private watchdog() {
+    const chat = this.chat
+    if (!chat || !chat.liveId || this.conn !== 'open' || document.visibilityState !== 'visible') return
+    if (!chat.transcript.running) return
+    const now = Date.now()
+    if (now - this.lastChatEventAt > 8_000 && now - this.lastRejoin > 8_000) void this.join(true)
   }
 
   // ── connection lifecycle ───────────────────────────────────────────
@@ -367,7 +384,13 @@ export class AppState {
     const chat = this.chat
     if (!chat?.storedId && !chat?.liveId) return
     const l = this.liveFor(chat.storedId) ?? Object.values(this.live).find((x) => x.id === chat.liveId)
-    if (!l || l.status !== 'waiting') return
+    if (!l) return
+    // Hermes says the turn is over but this view still shows it running: refetch.
+    if (l.status === 'idle' && chat.transcript.running && Date.now() - this.lastChatEventAt > 3_000) {
+      if (Date.now() - this.lastRejoin >= 4000) void this.join(true)
+      return
+    }
+    if (l.status !== 'waiting') return
     if (this.prompts.some((p) => p.sessionId === l.id)) return
     if (Date.now() - this.lastRejoin < 4000) return
     void this.join(true)
@@ -416,9 +439,13 @@ export class AppState {
     // history only has finished messages.
     const streamingTail = t.items.filter((i) => i.kind === 'assistant' && i.streaming)
     let fresh = fromHistory(res.messages ?? [])
-    if (running && res.inflight?.assistant && streamingTail.length === 0) {
-      fresh = [...fresh, { kind: 'assistant', id: `inflight-${res.session_id}`, text: res.inflight.assistant, reasoning: '', streaming: true }]
+    const inflightText = res.inflight?.assistant ?? ''
+    if (running && inflightText && streamingTail.length === 0) {
+      fresh = [...fresh, { kind: 'assistant', id: `inflight-${res.session_id}`, text: inflightText, reasoning: '', streaming: true }]
     }
+    // If live updates were missed, the server's in-flight text is ahead of ours.
+    const tail = streamingTail[streamingTail.length - 1]
+    if (running && tail && tail.kind === 'assistant' && inflightText.length > tail.text.length) tail.text = inflightText
     const settledCount = t.items.length - (running ? streamingTail.length : 0)
     t.items = running && streamingTail.length
       ? [...reconcile(t.items.slice(0, settledCount), fresh), ...streamingTail]
@@ -475,6 +502,12 @@ export class AppState {
     }
     const chat = this.chat
     if (chat && ev.session_id && ev.session_id === chat.liveId) {
+      this.lastChatEventAt = Date.now()
+      if (ev.type === 'session.replay_gap' || ev.type === 'session.reclaimed') {
+        // Hermes says some live updates were dropped: take a fresh snapshot.
+        void this.join(true)
+        return
+      }
       const { needsSnapshot } = applyEvent(chat.transcript, ev)
       if (needsSnapshot) {
         this.prompts = this.prompts.filter((x) => x.sessionId !== chat.liveId || x.kind !== 'approval' || !x.legacy)
@@ -547,6 +580,7 @@ export class AppState {
       if (r && r.attached === false) throw new Error(r.message || `Could not attach ${img.name}`)
     }
     addUserMessage(chat.transcript, body, images.map((i) => i.previewUrl))
+    this.lastChatEventAt = Date.now()
     try {
       await this.gw.request('prompt.submit', { session_id: sid, text: body || ' ' })
     } catch (e) {

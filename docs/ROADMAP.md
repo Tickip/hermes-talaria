@@ -1,0 +1,49 @@
+# Roadmap
+
+Ideas agreed for Talaria after v0.2.0. Each uses capabilities Hermes already has.
+Status: ☐ planned · ◐ in progress · ☑ done
+
+## Next up (recommended first batch)
+
+| # | Feature | Notes | Status |
+|---|---|---|---|
+| 1 | Rename and delete chats | Long-press a chat in the list. `session.title`, `session.delete` (Hermes refuses to delete a running chat). | ☐ |
+| 3 | Retry or edit your last message | Rewind the chat to before a message and send again (`prompt.submit` truncate options). | ☐ |
+| 7 | Model picker and reasoning effort per chat | Switch model/effort from the phone for the open chat. | ☐ |
+| 8 | Steer a running turn | Send a correction while Hermes is working instead of stopping it (`session.steer`). | ☐ |
+
+## Quick wins
+
+| # | Feature | Notes | Status |
+|---|---|---|---|
+| 2 | Copy a message or whole reply | Copy button on every message, not just code blocks. | ☐ |
+| 4 | Drafts survive | Half-typed text kept per chat across switches and restarts. | ☐ |
+| 5 | Timestamps | Subtle time on messages. | ☐ |
+| 6 | Send any file | PDFs, text, code (`file.attach`, `pdf.attach`), not just pictures. | ☐ |
+
+## Medium
+
+| # | Feature | Notes | Status |
+|---|---|---|---|
+| 9 | Queue a message while Hermes is busy | Sent automatically when the turn ends. | ☐ |
+| 10 | Approval mode switch | See/change how cautious Hermes is for a chat or profile (`approvals.mode`). | ☐ |
+| 11 | Slash commands with autocomplete | The same `/commands` as the CLI. | ☐ |
+| 12 | Search inside a chat | Find and jump to a match. | ☐ |
+| 13 | Pinned chats | Keep chosen chats at the top of the list. | ☐ |
+
+## Bigger
+
+| # | Feature | Notes | Status |
+|---|---|---|---|
+| 14 | Push notifications | Phone buzzes when Hermes needs approval or finishes, even with the app closed. Needs a small service on the server and changes to the Android app. | ☐ |
+| 15 | Usage display | Tokens/cost per chat and per day. | ☐ |
+| 16 | Scheduled jobs view | See, run and pause Hermes cron jobs. | ☐ |
+| 17 | Background processes | See what the agent is running and stop runaway ones. | ☐ |
+
+## Done
+
+| Version | Change |
+|---|---|
+| 0.2.1 | Self-healing when live updates are missed (stuck "working" after the first message); more space under the last message |
+| 0.2.0 | Profile switching |
+| 0.1.0 | First release: chat, approvals/questions/passwords that always load, scroll rules, files, pictures, thinking/tool toggles |

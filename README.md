@@ -79,7 +79,8 @@ Then reload the page on the phone.
   dashboard's file endpoints.
 - Passwords typed into prompts go straight to Hermes and are never stored.
 
-See [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) for the full requirements.
+See [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) for the full requirements and
+[docs/ROADMAP.md](docs/ROADMAP.md) for what is planned next.
 
 ## Develop
 

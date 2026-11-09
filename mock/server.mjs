@@ -101,6 +101,7 @@ function send(ws, frame) {
   if (ws.readyState === 1) ws.send(JSON.stringify(frame) + '\n')
 }
 function emit(s, type, payload) {
+  if (s.muted) return // test hook: simulate live updates that never reach the client
   const params = { type, session_id: s.liveId, ...(payload ? { payload } : {}) }
   for (const ws of s.sockets) send(ws, { jsonrpc: '2.0', method: 'event', params })
 }
@@ -411,6 +412,12 @@ const server = http.createServer(async (req, res) => {
           emit(s, 'message.complete', { text: reply, status: 'complete' })
         })
         return json(res, 200, { liveId: s.liveId })
+      }
+      case '/__mock/mute': {
+        const s = findSession()
+        if (!s) return json(res, 404, { detail: 'no session' })
+        s.muted = q.off !== '1'
+        return json(res, 200, { muted: s.muted })
       }
       case '/__mock/state':
         return json(res, 200, { answers: state.answers, attachments: state.attachments, sockets: state.sockets.size })

@@ -156,7 +156,7 @@
 
 <style>
   .scroller { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
-  .content { padding: 12px 12px 16px; display: flex; flex-direction: column; gap: 12px; max-width: 860px; margin: 0 auto; }
+  .content { padding: 12px 12px 48px; display: flex; flex-direction: column; gap: 12px; max-width: 860px; margin: 0 auto; }
   .older { text-align: center; color: var(--text-faint); font-size: 13px; padding: 8px; overflow-anchor: none; }
   .working { color: var(--text-dim); font-size: 14px; display: flex; align-items: center; gap: 8px; padding: 2px 4px; overflow-anchor: none; }
   .jump { position: absolute; left: 50%; transform: translateX(-50%); bottom: 12px; z-index: 5; border: 1px solid var(--border); background: var(--bg-raised); color: var(--text); border-radius: 999px; padding: 8px 16px; min-height: 40px; box-shadow: 0 4px 14px rgba(0,0,0,.3); font-size: 14px; }
