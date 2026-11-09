@@ -46,6 +46,7 @@ Status: ☐ planned · ◐ in progress · ☑ done
 
 | Version | Change |
 |---|---|
+| 0.7.1 | Chats Hermes closed in the background and reopened (idle timeout, desktop) keep updating; sending in them works; **Reload chat** in the ⋮ menu (or tap the open chat in the sidebar) |
 | 0.7.0 | Notifications in the Android app (needs you / finished); opening a chat clears its notification |
 | 0.6.0 | Chat list sidebar (wide screens) / drawer (phones) for switching chats |
 | 0.5.3 | Going back to the list and into the same chat refreshes it from Hermes |

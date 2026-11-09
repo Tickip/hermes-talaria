@@ -88,6 +88,7 @@
       🛡 Approvals{#if chat.info.yolo} · <span class="warn">skipped in this chat</span>{:else if chat.info.approvalMode} · {chat.info.approvalMode}{/if}
     </button>
     {#if chat.storedId}
+      <button class="menu-item" onclick={() => { menuOpen = false; app.reloadChat() }} data-testid="reload-chat">🔄 Reload chat</button>
       <button class="menu-item" onclick={() => { menuOpen = false; sheet = 'actions' }}>✏️ Rename, pin or delete chat</button>
     {/if}
   </div>

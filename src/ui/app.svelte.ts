@@ -171,6 +171,12 @@ function parseRoute(hash: string): { view: 'list' } | { view: 'chat'; storedId: 
   return { view: 'list' }
 }
 
+/** Hermes no longer has that live session (closed in the background). */
+function isGoneError(e: unknown): boolean {
+  const err = e as { code?: number; message?: string }
+  return err?.code === 4007 || /not found|no longer live/i.test(err?.message ?? '')
+}
+
 export class AppState {
   auth = $state<'checking' | 'signed-in' | 'signed-out' | 'error'>('checking')
   authError = $state('')
@@ -344,6 +350,15 @@ export class AppState {
     }
   }
 
+  /** Throw away what is on screen and load the chat from Hermes again (same as opening another chat and coming back). */
+  reloadChat() {
+    const chat = this.chat
+    if (!chat) return
+    this.joinSeq++
+    this.joinInFlight = null
+    this.openChat(chat.storedId)
+  }
+
   navigate(hash: string) {
     if (location.hash === hash) this.onRoute()
     else location.hash = hash
@@ -476,10 +491,49 @@ export class AppState {
         }
       }
       this.live = map
+      this.followLiveId()
       this.checkWaitingWithoutCard()
     } catch {
       /* transient */
     }
+  }
+
+  private missingLiveChecks = 0
+  /**
+   * Hermes gives a chat a new live id when it is reopened after being closed in
+   * the background (idle timeout, or from the desktop). Follow it, or the open
+   * chat stops receiving anything until another chat is opened and this one again.
+   */
+  private followLiveId() {
+    const chat = this.chat
+    if (!chat || !chat.storedId || this.conn !== 'open') return
+    const live = this.liveFor(chat.storedId)
+    if (live && live.id !== chat.liveId) {
+      this.missingLiveChecks = 0
+      void this.join(true, { full: true })
+      return
+    }
+    if (!live && chat.liveId && !Object.values(this.live).some((l) => l.id === chat.liveId)) {
+      // Gone from Hermes twice in a row (not just a race with a new session): stop using that id.
+      if (++this.missingLiveChecks >= 2) {
+        this.missingLiveChecks = 0
+        const wasRunning = chat.transcript.running
+        this.forgetLive(chat)
+        if (wasRunning) void this.join(true, { full: true })
+      }
+    } else this.missingLiveChecks = 0
+  }
+
+  /** The chat's live session is gone: the next send or refresh reopens it by its saved id. */
+  private forgetLive(chat: ChatState) {
+    if (!chat.storedId) return
+    const dead = chat.liveId
+    chat.liveId = null
+    if (chat.transcript.running) {
+      chat.transcript.running = false
+      for (const i of chat.transcript.items) if (i.kind === 'assistant') i.streaming = false
+    }
+    if (dead) this.prompts = this.prompts.filter((p) => p.sessionId !== dead)
   }
 
   /** Live state for a stored session id, if it is running in this Hermes process. */
@@ -590,8 +644,18 @@ export class AppState {
       const live = this.liveFor(chat.storedId) ?? (chat.liveId ? Object.values(this.live).find((l) => l.id === chat.liveId) : undefined)
       const timeout = full ? 120_000 : 30_000
       let res: JoinResult
+      let activated: JoinResult | null = null
       if (live) {
-        res = await this.gw.request<JoinResult>('session.activate', { session_id: live.id, omit_messages: !full }, timeout)
+        try {
+          activated = await this.gw.request<JoinResult>('session.activate', { session_id: live.id, omit_messages: !full }, timeout)
+        } catch (e) {
+          // Closed in the background since the list was read: reopen it by its saved id.
+          if (!isGoneError(e) || !chat.storedId) throw e
+          for (const [k, l] of Object.entries(this.live)) if (l.id === live.id) delete this.live[k]
+        }
+      }
+      if (activated) {
+        res = activated
       } else if (chat.storedId) {
         res = await this.gw.request<JoinResult>(
           'session.resume',
@@ -752,7 +816,18 @@ export class AppState {
         return
       case 'sessions.changed':
         this.scheduleSessionsRefresh()
+        // The open chat was closed in the background: see at once whether it was reopened elsewhere.
+        if (this.chat?.storedId && !this.chat.liveId) void this.refreshActive()
         return
+      case 'session.reclaimed': {
+        // Hermes closed an idle chat in the background (sent to everyone, not to the chat).
+        const dead = typeof p.session_id === 'string' ? p.session_id : ''
+        const stored = typeof p.stored_session_id === 'string' ? p.stored_session_id : ''
+        for (const [k, l] of Object.entries(this.live)) if (l.id === dead) delete this.live[k]
+        const chat = this.chat
+        if (chat && ((dead && chat.liveId === dead) || (stored && chat.storedId === stored))) this.forgetLive(chat)
+        return
+      }
       case 'session.info': {
         if (this.chat && ev.session_id === this.chat.liveId) this.applyInfo(this.chat, p)
         return
@@ -874,7 +949,15 @@ export class AppState {
     )
     this.lastChatEventAt = Date.now()
     try {
-      await this.gw.request('prompt.submit', { session_id: sid, text: submitted || ' ' })
+      try {
+        await this.gw.request('prompt.submit', { session_id: sid, text: submitted || ' ' })
+      } catch (e) {
+        // Hermes closed the chat in the background: reopen it and send again.
+        if (!isGoneError(e) || !chat.storedId || files.length) throw e
+        this.forgetLive(chat)
+        const again = await this.ensureLive(chat)
+        await this.gw.request('prompt.submit', { session_id: again, text: submitted || ' ' })
+      }
     } catch (e) {
       chat.transcript.running = false
       chat.transcript.items.push({ kind: 'notice', id: `err-${Date.now()}`, text: (e as Error).message, level: 'error' })

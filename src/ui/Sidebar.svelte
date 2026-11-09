@@ -32,6 +32,10 @@
         aria-current={row.id === activeId ? 'page' : undefined}
         href={`#/s/${encodeURIComponent(row.id)}`}
         data-testid="side-row"
+        onclick={(e) => {
+          // Tapping the chat that is already open reloads it.
+          if (row.id === activeId) { e.preventDefault(); app.reloadChat(); app.toggleSidebar(app.wide ? true : false) }
+        }}
       >
         <span class="side-name">{#if row.pinned}<span class="pin">📌</span>{/if}{row.title || row.preview || 'Untitled chat'}</span>
         <span class="side-meta">

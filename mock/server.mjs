@@ -631,6 +631,18 @@ const server = http.createServer(async (req, res) => {
         s.muted = q.off !== '1'
         return json(res, 200, { muted: s.muted })
       }
+      case '/__mock/reclaim': {
+        // Hermes reaps an idle live session (idle_timeout / lru_evict): the live id dies.
+        const s = findSession()
+        if (!s || !s.liveId) return json(res, 404, { detail: 'not live' })
+        const dead = s.liveId
+        state.live.delete(dead)
+        s.liveId = null
+        s.sockets.clear()
+        s.status = 'idle'
+        broadcast('session.reclaimed', { session_id: dead, stored_session_id: s.storedId, reason: 'idle_timeout' })
+        return json(res, 200, { dead })
+      }
       case '/__mock/state': {
         const s = findSession()
         return json(res, 200, {
