@@ -147,9 +147,12 @@ export interface Settings {
   showTools: boolean
   /** What typing while Hermes works does: correct the running turn, or send after it. */
   busyMode: 'steer' | 'queue'
+  /** Wide screens: show the chat list beside the open chat. */
+  sidebar: boolean
 }
 
-const DEFAULT_SETTINGS: Settings = { showThinking: true, showTools: true, busyMode: 'steer' }
+const DEFAULT_SETTINGS: Settings = { showThinking: true, showTools: true, busyMode: 'steer', sidebar: true }
+const WIDE_QUERY = '(min-width: 900px)'
 
 function loadSettings(): Settings {
   try {
@@ -185,6 +188,10 @@ export class AppState {
   profile = $state<string | null>(loadProfile())
   profiles = $state<ProfileInfo[]>([])
   toast = $state('')
+  /** Screen is wide enough for the chat list to sit beside the chat. */
+  wide = $state(typeof matchMedia !== 'undefined' && matchMedia(WIDE_QUERY).matches)
+  /** Narrow screens: the chat list slid over the chat. */
+  drawerOpen = $state(false)
 
   readonly gw: Gateway
   private activeTimer: ReturnType<typeof setInterval> | null = null
@@ -196,6 +203,13 @@ export class AppState {
   private joinSeq = 0
 
   constructor() {
+    if (typeof matchMedia !== 'undefined') {
+      const mq = matchMedia(WIDE_QUERY)
+      mq.addEventListener?.('change', (e) => {
+        this.wide = e.matches
+        if (e.matches) this.drawerOpen = false
+      })
+    }
     this.gw = new Gateway({ url: gatewayUrl, isAuthError: (e) => e instanceof AuthRequiredError })
     this.gw.onState((s) => {
       this.conn = s
@@ -312,6 +326,7 @@ export class AppState {
     const route = parseRoute(location.hash)
     const cameFromList = this.route.view === 'list'
     this.route = route
+    this.drawerOpen = false
     if (route.view === 'chat') {
       const same = this.chat && (route.storedId === null ? this.chat.storedId === null : this.chat.storedId === route.storedId)
       if (!same) this.openChat(route.storedId)
@@ -463,6 +478,29 @@ export class AppState {
   liveFor(storedId: string | null | undefined): LiveSession | undefined {
     if (!storedId) return undefined
     return this.live[storedId] ?? Object.values(this.live).find((l) => l.id === storedId)
+  }
+
+  /** The chat list as shown: pinned first, then chats waiting on you, then most recent. */
+  chatRows(query = '') {
+    const q = query.trim().toLowerCase()
+    const list = this.sessions.map((s) => {
+      const live = this.liveFor(s.id)
+      return { ...s, live, sortKey: Math.max(s.startedAt, live?.lastActive ?? 0) }
+    })
+    const filtered = q ? list.filter((r) => (r.title + ' ' + r.preview).toLowerCase().includes(q)) : list
+    return filtered.sort((a, b) => {
+      const pa = a.pinned ? 1 : 0
+      const pb = b.pinned ? 1 : 0
+      const wa = a.live?.status === 'waiting' ? 1 : 0
+      const wb = b.live?.status === 'waiting' ? 1 : 0
+      return pb - pa || wb - wa || b.sortKey - a.sortKey
+    })
+  }
+
+  /** Show or hide the chat list next to the chat (a drawer on narrow screens). */
+  toggleSidebar(open?: boolean) {
+    if (this.wide) this.setSetting('sidebar', open ?? !this.settings.sidebar)
+    else this.drawerOpen = open ?? !this.drawerOpen
   }
 
   /** Sessions with an unanswered ask, for badges and the banner. */

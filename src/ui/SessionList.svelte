@@ -9,22 +9,7 @@
   let menuOpen = $state(false)
   let profileOpen = $state(false)
 
-  const rows = $derived.by(() => {
-    const q = query.trim().toLowerCase()
-    const list = app.sessions.map((s) => {
-      const live = app.liveFor(s.id)
-      return { ...s, live, sortKey: Math.max(s.startedAt, live?.lastActive ?? 0) }
-    })
-    const filtered = q ? list.filter((r) => (r.title + ' ' + r.preview).toLowerCase().includes(q)) : list
-    // Pinned first, then chats waiting on you, then most recent.
-    return filtered.sort((a, b) => {
-      const pa = a.pinned ? 1 : 0
-      const pb = b.pinned ? 1 : 0
-      const wa = a.live?.status === 'waiting' ? 1 : 0
-      const wb = b.live?.status === 'waiting' ? 1 : 0
-      return pb - pa || wb - wa || b.sortKey - a.sortKey
-    })
-  })
+  const rows = $derived(app.chatRows(query))
 
   const waitingCount = $derived(Object.values(app.live).filter((l) => l.status === 'waiting').length)
 </script>

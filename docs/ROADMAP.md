@@ -40,11 +40,13 @@ Status: ☐ planned · ◐ in progress · ☑ done
 | 15 | Usage display | Tokens/cost per chat and per day. | ☐ |
 | 16 | Scheduled jobs view | See, run and pause Hermes cron jobs. | ☐ |
 | 17 | Background processes | See what the agent is running and stop runaway ones. | ☐ |
+| 18 | Chat list sidebar | Other chats beside the open one on wide screens, a slide-over drawer on phones; hide/show with « / ☰ or Ctrl+B. | ☑ (0.6.0) |
 
 ## Done
 
 | Version | Change |
 |---|---|
+| 0.6.0 | Chat list sidebar (wide screens) / drawer (phones) for switching chats |
 | 0.5.3 | Going back to the list and into the same chat refreshes it from Hermes |
 | 0.5.2 | No duplicated replies after tool calls (late or re-sent commentary, background checks); a desktop-started turn's prompt shows above its reply |
 | 0.5.1 | Big chats: no repeated full re-reads (fixes lag and "can't get back in"), final answer always loads after a turn, no duplicated commentary, running tool calls no longer vanish mid-turn |

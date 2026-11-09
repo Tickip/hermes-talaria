@@ -66,6 +66,9 @@
 
 <header class="topbar">
   <button class="icon-btn" aria-label="Back to chats" onclick={() => app.navigate('#/')}>←</button>
+  {#if !(app.wide && app.settings.sidebar)}
+    <button class="icon-btn" aria-label="Show chat list" title="Show chat list" onclick={() => app.toggleSidebar(true)} data-testid="side-show">☰</button>
+  {/if}
   <div class="title">
     {chat.title || 'Chat'}
     {#if app.profile}<span class="profile-sub">{app.profileLabel()}</span>{/if}
