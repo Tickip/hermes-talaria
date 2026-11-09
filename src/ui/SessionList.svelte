@@ -4,6 +4,7 @@
 
   let query = $state('')
   let menuOpen = $state(false)
+  let profileOpen = $state(false)
 
   const rows = $derived.by(() => {
     const q = query.trim().toLowerCase()
@@ -11,12 +12,6 @@
       const live = app.liveFor(s.id)
       return { ...s, live, sortKey: Math.max(s.startedAt, live?.lastActive ?? 0) }
     })
-    // Live sessions that are not in the stored list yet (just created elsewhere).
-    for (const l of Object.values(app.live)) {
-      if (!list.some((r) => r.id === l.sessionKey)) {
-        list.push({ id: l.sessionKey, title: l.title, preview: '', startedAt: l.lastActive, messageCount: 0, source: '', live: l, sortKey: l.lastActive })
-      }
-    }
     const filtered = q ? list.filter((r) => (r.title + ' ' + r.preview).toLowerCase().includes(q)) : list
     return filtered.sort((a, b) => {
       const wa = a.live?.status === 'waiting' ? 1 : 0
@@ -31,9 +26,29 @@
 <header class="topbar">
   <img src="./icon.svg" alt="" width="28" height="28" class="logo" />
   <div class="title">Chats</div>
+  <button class="profile-chip" onclick={() => (profileOpen = !profileOpen)} aria-expanded={profileOpen} data-testid="profile-button">
+    {app.profileLabel()} ▾
+  </button>
   <button class="icon-btn" aria-label="Refresh" onclick={() => { void app.refreshSessions(); void app.refreshActive() }}>↻</button>
   <button class="icon-btn" aria-label="Menu" onclick={() => (menuOpen = !menuOpen)}>⋮</button>
 </header>
+{#if profileOpen}
+  <div class="profiles" role="listbox" aria-label="Profile" data-testid="profile-list">
+    <button class="profile-row" class:active={!app.profile} role="option" aria-selected={!app.profile}
+      onclick={() => { profileOpen = false; app.setProfile(null) }}>
+      <span class="pname">Dashboard profile</span>
+      <span class="pmeta">whatever the dashboard was started with</span>
+    </button>
+    {#each app.profiles as p (p.name)}
+      <button class="profile-row" class:active={app.profile === p.name} role="option" aria-selected={app.profile === p.name}
+        onclick={() => { profileOpen = false; app.setProfile(p.name) }}>
+        <span class="pname">{p.displayName}{p.isDefault ? ' (default)' : ''}</span>
+        {#if p.model}<span class="pmeta">{p.model}</span>{/if}
+      </button>
+    {/each}
+    {#if app.profiles.length === 0}<div class="pmeta pad">No other profiles found.</div>{/if}
+  </div>
+{/if}
 {#if menuOpen}
   <div class="menu">
     <button class="btn" onclick={() => { menuOpen = false; void app.logout() }}>Sign out</button>
@@ -78,6 +93,13 @@
 
 <style>
   .logo { margin-left: 8px; }
+  .profile-chip { border: 1px solid var(--border); background: var(--bg-raised); border-radius: 999px; padding: 6px 12px; min-height: 36px; font-size: 13px; max-width: 45vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+  .profiles { border-bottom: 1px solid var(--border); padding: 4px 0; background: var(--bg-raised); }
+  .profile-row { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; border: 0; background: transparent; padding: 10px 16px; text-align: left; min-height: 48px; }
+  .profile-row.active { background: color-mix(in srgb, var(--accent) 15%, transparent); }
+  .pname { font-weight: 500; }
+  .pmeta { font-size: 12px; color: var(--text-dim); }
+  .pad { padding: 10px 16px; }
   .menu { display: flex; justify-content: flex-end; padding: 8px 12px; border-bottom: 1px solid var(--border); }
   .search { padding: 10px 12px 6px; }
   .search input { width: 100%; background: var(--bg-raised); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; min-height: 44px; font-size: 16px; }

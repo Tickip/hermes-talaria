@@ -16,7 +16,10 @@
 
 <header class="topbar">
   <button class="icon-btn" aria-label="Back to chats" onclick={() => app.navigate('#/')}>←</button>
-  <div class="title">{chat.title || 'Chat'}</div>
+  <div class="title">
+    {chat.title || 'Chat'}
+    {#if app.profile}<span class="profile-sub">{app.profileLabel()}</span>{/if}
+  </div>
   <button class="icon-btn" aria-label="View options" aria-expanded={menuOpen} onclick={() => (menuOpen = !menuOpen)}>⋮</button>
 </header>
 
@@ -61,6 +64,7 @@
 <Composer running={chat.transcript.running} onsent={() => pinRequest++} />
 
 <style>
+  .profile-sub { display: block; font-size: 12px; font-weight: 400; color: var(--text-dim); }
   .menu { display: flex; flex-direction: column; gap: 4px; padding: 6px 16px 10px; border-bottom: 1px solid var(--border); }
   .menu label { display: flex; align-items: center; gap: 10px; min-height: 40px; }
   .menu input { width: 20px; height: 20px; }

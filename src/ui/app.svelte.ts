@@ -73,6 +73,22 @@ interface JoinResult {
 }
 
 const SETTINGS_KEY = 'talaria.settings'
+const PROFILE_KEY = 'talaria.profile'
+
+export interface ProfileInfo {
+  name: string
+  displayName: string
+  model: string
+  isDefault: boolean
+}
+
+function loadProfile(): string | null {
+  try {
+    return localStorage.getItem(PROFILE_KEY) || null
+  } catch {
+    return null
+  }
+}
 
 function loadSettings() {
   try {
@@ -104,6 +120,9 @@ export class AppState {
   chat = $state<ChatState | null>(null)
   prompts = $state<Prompt[]>([])
   settings = $state(loadSettings())
+  /** Hermes profile the chat list and new chats use; null = the dashboard's own profile. */
+  profile = $state<string | null>(loadProfile())
+  profiles = $state<ProfileInfo[]>([])
   toast = $state('')
 
   readonly gw: Gateway
@@ -177,7 +196,7 @@ export class AppState {
   // ── connection lifecycle ───────────────────────────────────────────
 
   private async onConnected() {
-    await Promise.all([this.refreshSessions(), this.refreshActive()])
+    await Promise.all([this.refreshProfiles(), this.refreshSessions(), this.refreshActive()])
     this.onRoute()
     if (this.chat && (this.chat.storedId || this.chat.liveId)) void this.join(true)
   }
@@ -225,10 +244,57 @@ export class AppState {
 
   // ── sessions ────────────────────────────────────────────────────────
 
-  async refreshSessions() {
+  /** `profile` param for profile-scoped requests (omitted for the dashboard's own profile). */
+  private scoped(params: Record<string, unknown>): Record<string, unknown> {
+    return this.profile ? { ...params, profile: this.profile } : params
+  }
+
+  async refreshProfiles() {
     if (this.conn !== 'open') return
     try {
-      const res = await this.gw.request<{ sessions: Record<string, unknown>[] }>('session.list', { limit: 500 })
+      const res = await this.gw.request<{ profiles?: Record<string, unknown>[] }>('profiles.list', {})
+      this.profiles = (res.profiles ?? []).map((r) => ({
+        name: String(r.name),
+        displayName: String(r.display_name || r.name),
+        model: String(r.model || ''),
+        isDefault: r.is_default === true,
+      }))
+      // A remembered profile that no longer exists falls back to the dashboard's own.
+      if (this.profile && this.profiles.length && !this.profiles.some((p) => p.name === this.profile)) {
+        this.setProfile(null)
+      }
+    } catch {
+      this.profiles = []
+    }
+  }
+
+  profileLabel(): string {
+    if (!this.profile) return 'Dashboard profile'
+    return this.profiles.find((p) => p.name === this.profile)?.displayName ?? this.profile
+  }
+
+  setProfile(name: string | null) {
+    if (name === this.profile) return
+    this.profile = name
+    try {
+      if (name) localStorage.setItem(PROFILE_KEY, name)
+      else localStorage.removeItem(PROFILE_KEY)
+    } catch {
+      /* storage unavailable */
+    }
+    this.sessions = []
+    this.sessionsLoaded = false
+    this.chat = null
+    this.navigate('#/')
+    void this.refreshSessions()
+  }
+
+  async refreshSessions() {
+    if (this.conn !== 'open') return
+    const profileAtRequest = this.profile
+    try {
+      const res = await this.gw.request<{ sessions: Record<string, unknown>[] }>('session.list', this.scoped({ limit: 500 }))
+      if (profileAtRequest !== this.profile) return
       this.sessions = (res.sessions ?? []).map((r) => ({
         id: String(r.id),
         title: String(r.title || ''),
@@ -327,7 +393,7 @@ export class AppState {
       if (live) {
         res = await this.gw.request<JoinResult>('session.activate', { session_id: live.id })
       } else if (chat.storedId) {
-        res = await this.gw.request<JoinResult>('session.resume', { session_id: chat.storedId })
+        res = await this.gw.request<JoinResult>('session.resume', this.scoped({ session_id: chat.storedId }))
       } else return
       if (seq !== this.joinSeq || this.chat !== chat) return
       this.applySnapshot(chat, res)
@@ -463,7 +529,7 @@ export class AppState {
     if (!chat.liveId) {
       if (chat.storedId) await this.join(false)
       else {
-        const res = await this.gw.request<{ session_id: string; stored_session_id: string }>('session.create', {})
+        const res = await this.gw.request<{ session_id: string; stored_session_id: string }>('session.create', this.scoped({}))
         chat.liveId = res.session_id
         chat.storedId = res.stored_session_id
         history.replaceState(null, '', `#/s/${encodeURIComponent(res.stored_session_id)}`)

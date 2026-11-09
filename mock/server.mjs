@@ -66,9 +66,17 @@ function reset() {
 const now = () => Date.now() / 1000
 const rid = (p) => `${p}${randomBytes(5).toString('hex')}`
 
-function newSession(title, messages = []) {
+const PROFILES = [
+  { name: 'default', display_name: 'default', model: 'mock-model', is_default: true },
+  { name: 'hostops', display_name: 'hostops', model: 'Qwen3.8-Flash' },
+  { name: 'storyteller', display_name: 'storyteller', model: 'mock-large' },
+]
+const LAUNCH_PROFILE = 'default'
+const profileOf = (p) => (p && p.profile) || LAUNCH_PROFILE
+
+function newSession(title, messages = [], profile = LAUNCH_PROFILE) {
   const storedId = rid('20261106_')
-  const s = { storedId, liveId: null, title, messages: [], running: false, status: 'idle', open: new Map(), sockets: new Set(), startedAt: now(), lastActive: now(), inflight: '', pendingImages: [] }
+  const s = { storedId, profile, liveId: null, title, messages: [], running: false, status: 'idle', open: new Map(), sockets: new Set(), startedAt: now(), lastActive: now(), inflight: '', pendingImages: [] }
   for (const m of messages) addMessage(s, m)
   state.sessions.set(storedId, s)
   return s
@@ -213,23 +221,26 @@ const methods = {
     ws.serverRequests = !!p.server_requests
     return { server_requests: true }
   },
-  'session.list': () => ({
+  'profiles.list': () => ({ profiles: PROFILES.map((p) => ({ ...p, path: `/home/hermes/.hermes/profiles/${p.name}` })) }),
+  'session.list': (ws, p) => ({
     sessions: [...state.sessions.values()]
+      .filter((s) => s.profile === profileOf(p))
       .sort((a, b) => b.lastActive - a.lastActive)
       .map((s) => ({ id: s.storedId, title: s.title, preview: s.messages.find((m) => m.role === 'user')?.text ?? '', started_at: s.lastActive, message_count: s.messages.length, source: 'tui' })),
   }),
   'session.active_list': () => ({
     sessions: [...state.live.values()].map((s) => ({ id: s.liveId, session_key: s.storedId, status: s.status, title: s.title, last_active: s.lastActive, message_count: s.messages.length, model: 'mock', preview: '', started_at: s.startedAt, current: false })),
   }),
-  'session.create': (ws) => {
-    const s = goLive(newSession(''))
+  'session.create': (ws, p) => {
+    if (p.profile && !PROFILES.some((x) => x.name === p.profile)) throw rpcError(4040, `Profile '${p.profile}' does not exist.`)
+    const s = goLive(newSession('', [], profileOf(p)))
     s.sockets.add(ws)
     broadcast('sessions.changed', {})
     return { ...snapshot(s), info: { title: '' } }
   },
   'session.resume': (ws, p) => {
     const s = state.sessions.get(p.session_id) ?? state.live.get(p.session_id)
-    if (!s) throw rpcError(4007, 'session not found')
+    if (!s || (!s.liveId && s.profile !== profileOf(p))) throw rpcError(4007, 'session not found')
     goLive(s).sockets.add(ws)
     return snapshot(s)
   },
@@ -363,7 +374,7 @@ const server = http.createServer(async (req, res) => {
           msgs.push({ role: 'user', text: `Question number ${i}` })
           msgs.push({ role: 'assistant', text: `Answer number ${i}.\n\n${i % 5 === 0 ? '```py\nprint(' + i + ')\n```\n\n' : ''}Some more text to make this message a little taller than one line on a phone screen.` })
         }
-        const s = newSession(q.title || 'Long chat', msgs)
+        const s = newSession(q.title || 'Long chat', msgs, q.profile || LAUNCH_PROFILE)
         broadcast('sessions.changed', {})
         return json(res, 200, { storedId: s.storedId })
       }
