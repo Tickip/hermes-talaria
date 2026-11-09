@@ -44,6 +44,7 @@ Status: ☐ planned · ◐ in progress · ☑ done
 
 | Version | Change |
 |---|---|
+| 0.3.1 | Chat names can be cleared (the rename box no longer refills itself) |
 | 0.3.0 | Rename/delete chats, retry/edit last message, model and reasoning picker per chat, steer a running turn |
 | 0.2.1 | Self-healing when live updates are missed (stuck "working" after the first message); more space under the last message |
 | 0.2.0 | Profile switching |

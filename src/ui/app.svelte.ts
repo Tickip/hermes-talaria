@@ -737,8 +737,8 @@ export class AppState {
   // ── rename / delete ────────────────────────────────────────────────
 
   async renameChat(storedId: string, title: string) {
+    // An empty name clears the title; the list then shows the first message.
     const t = title.trim()
-    if (!t) return
     await renameSession(storedId, t, this.profile)
     const row = this.sessions.find((s) => s.id === storedId)
     if (row) row.title = t

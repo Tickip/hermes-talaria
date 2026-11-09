@@ -15,13 +15,26 @@ test('rename and delete a chat from the list', async ({ page, request }) => {
   await page.getByRole('button', { name: 'Save' }).click()
   await expect(page.getByTestId('session-row').filter({ hasText: 'New name' })).toBeVisible()
 
+  // Clearing the name entirely is allowed (the field must not refill itself).
   await page.getByTestId('session-row').filter({ hasText: 'New name' }).getByTestId('row-menu').click()
+  await page.getByRole('button', { name: /Rename/ }).click()
+  const field = page.getByLabel('Chat name')
+  await field.click()
+  await field.press('End')
+  for (let i = 0; i < 'New name'.length; i++) await field.press('Backspace')
+  await expect(field).toHaveValue('')
+  await page.getByRole('button', { name: 'Save' }).click()
+  await expect(page.getByTestId('session-row').filter({ hasText: 'Question number 1' })).toBeVisible()
+  const state = await (await request.get('/__mock/state?title=')).json()
+  expect(state.session?.title ?? '').toBe('')
+
+  await page.getByTestId('session-row').filter({ hasText: 'Question number 1' }).getByTestId('row-menu').click()
   await page.getByRole('button', { name: /Delete/ }).click()
   await page.getByRole('button', { name: 'Delete chat' }).click()
-  await expect(page.getByTestId('session-row').filter({ hasText: 'New name' })).toHaveCount(0)
+  await expect(page.getByTestId('session-row').filter({ hasText: 'Question number 1' })).toHaveCount(0)
   await page.reload()
   await expect(page.getByTestId('session-row').first()).toBeVisible()
-  await expect(page.getByTestId('session-row').filter({ hasText: 'New name' })).toHaveCount(0)
+  await expect(page.getByTestId('session-row').filter({ hasText: 'Question number 1' })).toHaveCount(0)
 })
 
 test('retry the last message rewinds and runs it again', async ({ page, request }) => {

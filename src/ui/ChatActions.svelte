@@ -9,9 +9,10 @@
   let busy = $state(false)
   let error = $state('')
 
-  $effect(() => {
-    if (mode === 'rename' && !name) name = title
-  })
+  function startRename() {
+    name = title
+    mode = 'rename'
+  }
 
   async function run(fn: () => Promise<void>) {
     busy = true
@@ -28,12 +29,12 @@
 </script>
 
 {#if mode === 'menu'}
-  <button class="item" onclick={() => (mode = 'rename')}>✏️ Rename</button>
+  <button class="item" onclick={startRename}>✏️ Rename</button>
   <button class="item danger" onclick={() => (mode = 'delete')}>🗑 Delete</button>
 {:else if mode === 'rename'}
   <form class="pad" onsubmit={(e) => { e.preventDefault(); void run(() => app.renameChat(storedId, name)) }}>
-    <input bind:value={name} aria-label="Chat name" maxlength="120" />
-    <button class="btn primary" type="submit" disabled={busy || !name.trim()}>Save</button>
+    <input bind:value={name} aria-label="Chat name" maxlength="120" placeholder="No name (shows the first message)" />
+    <button class="btn primary" type="submit" disabled={busy}>Save</button>
   </form>
 {:else}
   <div class="pad col">
