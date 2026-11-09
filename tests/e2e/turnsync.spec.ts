@@ -75,3 +75,23 @@ test('a tool call that is still running survives a mid-turn reconnect', async ({
   await expect(page.getByText('Final answer: the ceiling issue was real')).toBeVisible({ timeout: 30_000 })
   await expect(page.getByTestId('tool-row')).toHaveCount(2)
 })
+
+test('commentary sent again after the tool starts is not shown twice', async ({ page, request }) => {
+  test.setTimeout(60_000)
+  await login(page)
+  await openChat(page, 'Welcome to the mock')
+  const id = encodeURIComponent(await storedIdOf(page))
+  await request.post(`/__mock/research?session=${id}&pause=4&late=1`)
+  await expect(page.getByTestId('tool-row')).toHaveCount(2)
+  await page.waitForTimeout(1500) // let the background check for this desktop-started turn land
+  await expect(page.getByText('Fair hit on "clean"')).toHaveCount(1)
+  // The desktop's prompt sits above the commentary it led to.
+  const order = await page.evaluate(() => {
+    const rows = [...document.querySelectorAll('[data-item-id]')].map((r) => r.textContent ?? '')
+    return [rows.findIndex((t) => t.includes('Is the night really clean')), rows.findIndex((t) => t.includes('Fair hit on'))]
+  })
+  expect(order[0]).toBeGreaterThanOrEqual(0)
+  expect(order[0]).toBeLessThan(order[1])
+  await expect(page.getByText('Final answer: the ceiling issue was real')).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByText('Fair hit on "clean"')).toHaveCount(1)
+})

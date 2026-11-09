@@ -64,6 +64,8 @@ export interface ChatState {
   info: ChatInfo
   /** Messages queued to run after the current turn (shown under the transcript). */
   queued: string[]
+  /** Where a turn started on another device begins (its prompt is inserted there). */
+  remoteTurnAt: number | null
   /** The first load is taking a while (big chat). */
   slow: boolean
   /** A turn finished but its saved version hasn't been loaded yet (retried until it is). */
@@ -331,6 +333,7 @@ export class AppState {
       error: '',
       info: { model: '', provider: '', reasoning: '', yolo: false, approvalMode: '' },
       queued: [],
+      remoteTurnAt: null,
       slow: false,
       needsSync: false,
     }
@@ -637,10 +640,13 @@ export class AppState {
       // A turn started on another device: show its prompt (Hermes sends no user text with message.start).
       const user = res.inflight?.user?.trim()
       const lastUser = [...t.items].reverse().find((i) => i.kind === 'user')
-      const streaming = t.items.some((i) => i.kind === 'assistant' && i.streaming)
-      if (user && !streaming && (!lastUser || lastUser.kind !== 'user' || lastUser.text.trim() !== user)) {
-        addUserMessage(t, user)
+      if (user && (!lastUser || lastUser.kind !== 'user' || lastUser.text.trim() !== user)) {
+        // Put the prompt where that turn began, ahead of anything it already streamed.
+        const at = chat.remoteTurnAt ?? t.items.length
+        const row = { kind: 'user' as const, id: `remote-u-${Date.now()}`, text: user, ts: Date.now() / 1000 }
+        t.items.splice(Math.min(at, t.items.length), 0, row)
       }
+      chat.remoteTurnAt = null
       const tail = [...t.items].reverse().find((i) => i.kind === 'assistant' && i.streaming)
       // Only the part of the in-flight text that isn't already on screen.
       const settled = t.items.filter((i) => i !== tail)
@@ -721,6 +727,7 @@ export class AppState {
         addUserMessage(chat.transcript, chat.queued.shift()!)
       } else if (ev.type === 'message.start' && !chat.transcript.running && Date.now() - this.lastLocalSend > 5_000) {
         // A turn started elsewhere (desktop): fetch its prompt with a light check.
+        chat.remoteTurnAt = chat.transcript.items.length
         setTimeout(() => void this.join(true), 300)
       }
       const { needsSnapshot } = applyEvent(chat.transcript, ev)

@@ -45,6 +45,7 @@ Status: ☐ planned · ◐ in progress · ☑ done
 
 | Version | Change |
 |---|---|
+| 0.5.2 | No duplicated replies after tool calls (late or re-sent commentary, background checks); a desktop-started turn's prompt shows above its reply |
 | 0.5.1 | Big chats: no repeated full re-reads (fixes lag and "can't get back in"), final answer always loads after a turn, no duplicated commentary, running tool calls no longer vanish mid-turn |
 | 0.5.0 | Queue messages while busy, approval mode and per-chat skip, slash commands with suggestions, search in a chat, pinned chats |
 | 0.4.0 | Paste/drop pictures, send any file (PDFs, text, code), drafts that survive, timestamps, copy a reply |

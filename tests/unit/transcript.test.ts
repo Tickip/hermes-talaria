@@ -94,6 +94,10 @@ describe('turn sync helpers', () => {
     expect(inflightRemainder(items, 'Fair hit. First, the data:Here it is.')).toBe('Here it is.')
     expect(inflightRemainder(items, 'Fair hit. First, the data:\n\nHere it is.').trim()).toBe('Here it is.')
     expect(inflightRemainder([{ kind: 'user', id: 'u', text: 'q' }], 'all new')).toBe('all new')
+    // Same text with different spacing / extra punctuation must not come back as a duplicate.
+    expect(inflightRemainder(items, 'Fair hit.  First,\nthe data:')).toBe('')
+    expect(inflightRemainder(items, 'Fair  hit. First, the data:\n\nMore.').trim()).toBe('More.')
+    expect(inflightRemainder(items, 'Something unrelated entirely')).toBe('')
   })
 
   it('replaceTail swaps only the current turn for the saved one', async () => {
@@ -146,5 +150,27 @@ describe('row ids stay unique', () => {
     applyEvent(t2, ev('tool.start', { tool_id: 'call_2', name: 'terminal', context: 'b' }))
     expect(t2.items.filter((i) => i.kind === 'tool')).toHaveLength(2)
     expect(uniqueIds([{ kind: 'notice', id: 'x', text: '', level: 'info' }, { kind: 'notice', id: 'x', text: '', level: 'info' }]).map((i) => i.id)).toEqual(['x', 'x~2'])
+  })
+})
+
+describe('interim commentary', () => {
+  it('a late interim (after tool.start, already_streamed=false) updates the streamed text instead of duplicating it', () => {
+    const t = emptyTranscript()
+    addUserMessage(t, 'q')
+    applyEvent(t, ev('message.delta', { text: "You're right to flag it — let me check" }))
+    applyEvent(t, ev('tool.start', { tool_id: 'c1', name: 'terminal', context: 'docker inspect' }))
+    applyEvent(t, ev('message.interim', { text: "You're right to flag it — let me check:", already_streamed: false }))
+    applyEvent(t, ev('tool.complete', { tool_id: 'c1', name: 'terminal' }))
+    const texts = t.items.filter((i) => i.kind === 'assistant').map((i) => (i as { text: string }).text)
+    expect(texts).toEqual(["You're right to flag it — let me check:"])
+    expect(t.items.map((i) => i.kind)).toEqual(['user', 'assistant', 'tool'])
+  })
+
+  it('genuinely new commentary still appears', () => {
+    const t = emptyTranscript()
+    addUserMessage(t, 'q')
+    applyEvent(t, ev('tool.start', { tool_id: 'c1', name: 'terminal' }))
+    applyEvent(t, ev('message.interim', { text: 'Checking the logs next.', already_streamed: false }))
+    expect(t.items.filter((i) => i.kind === 'assistant')).toHaveLength(1)
   })
 })

@@ -592,10 +592,18 @@ const server = http.createServer(async (req, res) => {
         emit(s, 'message.start', {})
         void (async () => {
           const comment = 'Fair hit on "clean" — first, the data:'
-          await stream(s, comment)
-          emit(s, 'message.interim', { text: comment, already_streamed: true })
+          if (q.late) {
+            // Real-world ordering seen on Hermes: the tool starts first, then the sealed
+            // commentary arrives flagged as not streamed (its text differs slightly).
+            await stream(s, comment.replace(/:$/, ''))
+            emit(s, 'tool.start', { tool_id: 'r1', name: 'terminal', context: 'python3 query.py' })
+            emit(s, 'message.interim', { text: comment, already_streamed: false })
+          } else {
+            await stream(s, comment)
+            emit(s, 'message.interim', { text: comment, already_streamed: true })
+            emit(s, 'tool.start', { tool_id: 'r1', name: 'terminal', context: 'python3 query.py' })
+          }
           addMessage(s, { role: 'assistant', text: comment })
-          emit(s, 'tool.start', { tool_id: 'r1', name: 'terminal', context: 'python3 query.py' })
           await sleep(300)
           emit(s, 'tool.complete', { tool_id: 'r1', name: 'terminal', summary: 'ok', duration_s: 0.3 })
           addMessage(s, { role: 'tool', name: 'terminal', context: 'python3 query.py', tool_call_id: 'r1' })

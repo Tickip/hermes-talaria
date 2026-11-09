@@ -250,13 +250,23 @@ export function applyEvent(t: Transcript, ev: GatewayEvent): { needsSnapshot: bo
     }
     case 'message.interim': {
       // Commentary sealed beside tool calls: it becomes its own finished segment.
+      // Hermes may send it after the tool call already started, and with
+      // already_streamed=false when the streamed text differs slightly from the
+      // saved one — so match it against the turn's text instead of appending a twin.
       const text = str(p.text)
       const last = t.items[t.items.length - 1]
       if (last && last.kind === 'assistant' && last.streaming) {
         if (text && !p.already_streamed) last.text = text
         last.streaming = false
-      } else if (text && !p.already_streamed) {
-        t.items.push({ kind: 'assistant', id: localId('a'), text, reasoning: '', streaming: false })
+        return { needsSnapshot: false }
+      }
+      if (!text || p.already_streamed) return { needsSnapshot: false }
+      const twin = findTurnTwin(t.items, text)
+      if (twin) {
+        twin.text = text
+        twin.streaming = false
+      } else {
+        t.items.push({ kind: 'assistant', id: localId('a'), text, reasoning: '', streaming: false, ts: Date.now() / 1000 })
       }
       return { needsSnapshot: false }
     }
@@ -347,6 +357,23 @@ export function lastUserIndex(items: Item[]): number {
   return -1
 }
 
+const norm = (s: string) => s.replace(/\s+/g, ' ').trim()
+
+/** An assistant row in the current turn showing (a version of) the same text. */
+function findTurnTwin(items: Item[], text: string): AssistantItem | undefined {
+  const target = norm(text)
+  if (!target) return undefined
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i]
+    if (it.kind === 'user' && !it.steer) break
+    if (it.kind !== 'assistant') continue
+    const have = norm(it.text)
+    if (!have) continue
+    if (have === target || target.startsWith(have) || have.startsWith(target)) return it
+  }
+  return undefined
+}
+
 /** Optimistic user row for a message sent from this device. */
 export function addUserMessage(t: Transcript, text: string, images?: string[], steer = false, files?: string[]): UserItem {
   const item: UserItem = {
@@ -381,9 +408,31 @@ function replaceTailInner(current: Item[], fresh: Item[]): Item[] {
   return reconcile(current, fresh)
 }
 
+/** Index in `raw` just past the first `n` characters of its whitespace-collapsed form. */
+function rawIndexAfterNorm(raw: string, n: number): number {
+  let count = 0
+  let inSpace = true // leading whitespace is dropped by the collapse
+  for (let i = 0; i < raw.length; i++) {
+    const ws = /\s/.test(raw[i])
+    if (ws) {
+      if (!inSpace) {
+        count += 1
+        inSpace = true
+      }
+    } else {
+      count += 1
+      inSpace = false
+    }
+    if (count >= n) return i + 1
+  }
+  return raw.length
+}
+
 /**
  * Hermes' in-flight text is everything streamed so far this turn, including
  * commentary already shown as its own rows. Return only the part not yet shown.
+ * When the two can't be lined up, return '' — showing a little less until the
+ * turn's saved version arrives beats showing a duplicate.
  */
 export function inflightRemainder(items: Item[], inflight: string): string {
   if (!inflight) return ''
@@ -394,11 +443,12 @@ export function inflightRemainder(items: Item[], inflight: string): string {
     .map((i) => i.text)
     .filter((t) => t.trim())
   if (!shown.length) return inflight
-  const joined = shown.join('')
-  if (inflight.startsWith(joined)) return inflight.slice(joined.length)
-  // Segments may have been trimmed or reformatted: cut after the last one we show.
-  const last = shown[shown.length - 1].trim()
-  const at = inflight.lastIndexOf(last)
-  if (at >= 0) return inflight.slice(at + last.length)
-  return inflight
+  const shownN = shown.map((t) => t.replace(/\s+/g, ' ').trim()).join(' ')
+  const infN = inflight.replace(/\s+/g, ' ').trim()
+  const joinedN = shown.map((t) => t.replace(/\s+/g, ' ').trim()).join('')
+  for (const prefix of [shownN, joinedN]) {
+    if (infN === prefix) return ''
+    if (infN.startsWith(prefix)) return inflight.slice(rawIndexAfterNorm(inflight, prefix.length))
+  }
+  return ''
 }
