@@ -81,3 +81,70 @@ describe('file references in user messages', () => {
     expect(items[0]).toMatchObject({ text: 'summarize', files: ['report.csv'] })
   })
 })
+
+describe('turn sync helpers', () => {
+  it('inflightRemainder drops text already shown this turn', async () => {
+    const { inflightRemainder } = await import('../../src/core/transcript')
+    const items = fromHistory([
+      { role: 'user', text: 'q' },
+      { role: 'assistant', text: 'Fair hit. First, the data:' },
+      { role: 'tool', name: 'terminal', context: 'python3', tool_call_id: 'a' },
+    ])
+    expect(inflightRemainder(items, 'Fair hit. First, the data:')).toBe('')
+    expect(inflightRemainder(items, 'Fair hit. First, the data:Here it is.')).toBe('Here it is.')
+    expect(inflightRemainder(items, 'Fair hit. First, the data:\n\nHere it is.').trim()).toBe('Here it is.')
+    expect(inflightRemainder([{ kind: 'user', id: 'u', text: 'q' }], 'all new')).toBe('all new')
+  })
+
+  it('replaceTail swaps only the current turn for the saved one', async () => {
+    const { replaceTail } = await import('../../src/core/transcript')
+    const current = fromHistory([
+      { role: 'user', text: 'old q', row_id: 1 },
+      { role: 'assistant', text: 'old a', row_id: 2 },
+      { role: 'user', text: 'new q', row_id: 3 },
+      { role: 'assistant', text: 'Fair hit.', row_id: 4 },
+      { role: 'tool', name: 'terminal', context: 'x', tool_call_id: 't1' },
+      { role: 'assistant', text: 'Fair hit.', row_id: 5 }, // duplicate from a bad merge
+    ])
+    const fresh = fromHistory([
+      { role: 'user', text: 'old q', row_id: 1 },
+      { role: 'assistant', text: 'old a', row_id: 2 },
+      { role: 'user', text: 'new q', row_id: 3 },
+      { role: 'assistant', text: 'Fair hit.', row_id: 4 },
+      { role: 'tool', name: 'terminal', context: 'x', tool_call_id: 't1' },
+      { role: 'assistant', text: 'Final answer.', row_id: 6 },
+    ])
+    const out = replaceTail(current, fresh)
+    expect(out.map((i) => (i.kind === 'tool' ? 'tool' : (i as { text: string }).text))).toEqual(['old q', 'old a', 'new q', 'Fair hit.', 'tool', 'Final answer.'])
+    expect(out[0].id).toBe(current[0].id)
+  })
+})
+
+describe('row ids stay unique', () => {
+  it('a live tool row merged with its saved twin never yields duplicate ids', async () => {
+    const { uniqueIds } = await import('../../src/core/transcript')
+    const t = emptyTranscript()
+    addUserMessage(t, 'q')
+    applyEvent(t, ev('message.delta', { text: 'Fair hit.' }))
+    applyEvent(t, ev('tool.start', { tool_id: 'call_1', name: 'terminal', context: 'a' }))
+    applyEvent(t, ev('reasoning.delta', { text: 'hmm' }))
+    applyEvent(t, ev('tool.start', { tool_id: 'call_2', name: 'terminal', context: 'b' }))
+    // A mid-turn snapshot: the saved history now has the commentary, both tools and a thinking row,
+    // in a different shape than the live view.
+    const fresh = fromHistory([
+      { role: 'user', text: 'q', row_id: 1 },
+      { role: 'assistant', text: 'Fair hit.', row_id: 2 },
+      { role: 'tool', name: 'terminal', context: 'a', tool_call_id: 'call_1' },
+      { role: 'assistant', text: '', reasoning: 'hmm', row_id: 3 },
+      { role: 'tool', name: 'terminal', context: 'b', tool_call_id: 'call_2' },
+    ])
+    const merged = reconcile(t.items, fresh)
+    const ids = merged.map((i) => i.id)
+    expect(new Set(ids).size).toBe(ids.length)
+    // A repeated tool.start for a tool already on screen updates it instead of adding a twin.
+    const t2 = { ...emptyTranscript(), items: merged }
+    applyEvent(t2, ev('tool.start', { tool_id: 'call_2', name: 'terminal', context: 'b' }))
+    expect(t2.items.filter((i) => i.kind === 'tool')).toHaveLength(2)
+    expect(uniqueIds([{ kind: 'notice', id: 'x', text: '', level: 'info' }, { kind: 'notice', id: 'x', text: '', level: 'info' }]).map((i) => i.id)).toEqual(['x', 'x~2'])
+  })
+})

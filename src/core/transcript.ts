@@ -164,6 +164,32 @@ function sameShape(a: Item, b: Item): boolean {
  * scroll position still when a snapshot arrives.
  */
 export function reconcile(current: Item[], fresh: Item[]): Item[] {
+  return uniqueIds(reconcileInner(current, fresh))
+}
+
+/**
+ * Row ids must be unique: the list is keyed by them, and a duplicate makes the
+ * view stop updating (rows silently missing until the chat is reopened).
+ */
+export function uniqueIds(items: Item[]): Item[] {
+  const seen = new Set<string>()
+  let changed = false
+  const out = items.map((it) => {
+    if (!seen.has(it.id)) {
+      seen.add(it.id)
+      return it
+    }
+    changed = true
+    let n = 2
+    while (seen.has(`${it.id}~${n}`)) n++
+    const id = `${it.id}~${n}`
+    seen.add(id)
+    return { ...it, id } as Item
+  })
+  return changed ? out : items
+}
+
+function reconcileInner(current: Item[], fresh: Item[]): Item[] {
   const out: Item[] = []
   for (let i = 0; i < fresh.length; i++) {
     const old = current[i]
@@ -256,6 +282,13 @@ export function applyEvent(t: Transcript, ev: GatewayEvent): { needsSnapshot: bo
         if (!last.text.trim() && !last.reasoning.trim()) t.items.pop()
       }
       const toolId = str(p.tool_id) || localId('tool')
+      // Already shown (e.g. from a snapshot taken mid-turn): update it instead of adding a twin.
+      const existing = t.items.find((i) => i.kind === 'tool' && i.toolId === toolId) as ToolItem | undefined
+      if (existing) {
+        existing.status = 'running'
+        t.running = true
+        return { needsSnapshot: false }
+      }
       t.items.push({
         kind: 'tool',
         id: `t${toolId}`,
@@ -324,4 +357,48 @@ export function addUserMessage(t: Transcript, text: string, images?: string[], s
   t.items.push(item)
   t.running = true
   return item
+}
+
+/**
+ * Replace the current turn (from the last user message on) with the server's
+ * saved version, keeping earlier rows (and their DOM/scroll position) untouched.
+ * Falls back to a whole-list reconcile when the turns don't line up.
+ */
+export function replaceTail(current: Item[], fresh: Item[]): Item[] {
+  return uniqueIds(replaceTailInner(current, fresh))
+}
+
+function replaceTailInner(current: Item[], fresh: Item[]): Item[] {
+  const li = lastUserIndex(current)
+  const lf = lastUserIndex(fresh)
+  if (li >= 0 && lf >= 0) {
+    const a = current[li] as UserItem
+    const b = fresh[lf] as UserItem
+    if (a.text.trim() === b.text.trim() || a.text.trim() === '' || b.text.trim() === '') {
+      return [...current.slice(0, li), ...reconcile(current.slice(li), fresh.slice(lf))]
+    }
+  }
+  return reconcile(current, fresh)
+}
+
+/**
+ * Hermes' in-flight text is everything streamed so far this turn, including
+ * commentary already shown as its own rows. Return only the part not yet shown.
+ */
+export function inflightRemainder(items: Item[], inflight: string): string {
+  if (!inflight) return ''
+  const li = lastUserIndex(items)
+  const shown = items
+    .slice(li + 1)
+    .filter((i): i is AssistantItem => i.kind === 'assistant')
+    .map((i) => i.text)
+    .filter((t) => t.trim())
+  if (!shown.length) return inflight
+  const joined = shown.join('')
+  if (inflight.startsWith(joined)) return inflight.slice(joined.length)
+  // Segments may have been trimmed or reformatted: cut after the last one we show.
+  const last = shown[shown.length - 1].trim()
+  const at = inflight.lastIndexOf(last)
+  if (at >= 0) return inflight.slice(at + last.length)
+  return inflight
 }

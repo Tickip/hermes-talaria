@@ -56,6 +56,9 @@ function reset() {
     answers: [],
     attachments: [],
     seq: 0,
+    fullReads: 0,
+    failHistory: 0,
+    readCostMs: 0,
     approvalModes: {},
   }
   const s = newSession('Welcome to the mock', [
@@ -134,18 +137,20 @@ function settle(s, id, result) {
   return true
 }
 
-function snapshot(s) {
+function snapshot(s, omit = false) {
+  if (!omit) state.fullReads += 1
   return {
     session_id: s.liveId,
     stored_session_id: s.storedId,
     session_key: s.storedId,
     message_count: s.messages.length,
-    messages: s.messages,
+    messages: omit ? [] : s.messages,
+    messages_omitted: omit,
     running: s.running,
     status: s.status,
     info: { title: s.title, model: s.model, provider: s.provider, reasoning_effort: s.reasoning, yolo: s.yolo, approval_mode: state.approvalModes[s.profile] || 'manual' },
     queued: s.queue.length ? { user: s.queue[0] } : null,
-    inflight: s.running ? { assistant: s.inflight, streaming: true } : null,
+    inflight: s.running ? { assistant: s.inflight, user: s.inflightUser || '', streaming: true } : null,
     open_requests: [...s.open.values()].map((r) => ({ id: r.id, method: r.method, params: r.params })),
   }
 }
@@ -162,6 +167,7 @@ async function stream(s, text, { chunk = 6, interval = 25 } = {}) {
 
 async function runTurn(s, rawText, { streamOpts } = {}) {
   let text = rawText
+  s.inflightUser = rawText
   s.running = true
   s.status = 'working'
   s.inflight = ''
@@ -259,17 +265,22 @@ const methods = {
     const s = state.sessions.get(p.session_id) ?? state.live.get(p.session_id)
     if (!s || (!s.liveId && s.profile !== profileOf(p))) throw rpcError(4007, 'session not found')
     goLive(s).sockets.add(ws)
-    return snapshot(s)
+    return snapshot(s, !!p.omit_messages)
   },
   'session.activate': (ws, p) => {
     const s = state.live.get(p.session_id)
     if (!s) throw rpcError(4007, 'session no longer live; retry resume')
     s.sockets.add(ws)
-    return snapshot(s)
+    return snapshot(s, !!p.omit_messages)
   },
   'session.history': (ws, p) => {
     const s = state.live.get(p.session_id)
     if (!s) throw rpcError(4007, 'session not found')
+    if (state.failHistory > 0) {
+      state.failHistory -= 1
+      throw rpcError(5000, 'simulated slow read timed out')
+    }
+    state.fullReads += 1
     return { count: s.messages.length, messages: s.messages }
   },
   'image.attach_bytes': (ws, p) => {
@@ -496,7 +507,8 @@ const server = http.createServer(async (req, res) => {
         const msgs = []
         for (let i = 1; i <= n / 2; i++) {
           msgs.push({ role: 'user', text: `Question number ${i}` })
-          msgs.push({ role: 'assistant', text: `Answer number ${i}.\n\n${i % 5 === 0 ? '```py\nprint(' + i + ')\n```\n\n' : ''}Some more text to make this message a little taller than one line on a phone screen.` })
+          const filler = q.size ? '\n\n' + 'Lorem ipsum dolor sit amet, consectetur adipiscing elit. '.repeat(Math.ceil(Number(q.size) / 57)) : ''
+          msgs.push({ role: 'assistant', text: `Answer number ${i}.\n\n${i % 5 === 0 ? '```py\nprint(' + i + ')\n```\n\n' : ''}Some more text to make this message a little taller than one line on a phone screen.${filler}` })
         }
         const s = newSession(q.title || 'Long chat', msgs, q.profile || LAUNCH_PROFILE)
         broadcast('sessions.changed', {})
@@ -523,6 +535,7 @@ const server = http.createServer(async (req, res) => {
         goLive(s)
         const n = Number(q.paragraphs || 20)
         addMessage(s, { role: 'user', text: q.prompt || 'Desktop question' })
+        s.inflightUser = q.prompt || 'Desktop question'
         s.running = true
         s.status = 'working'
         s.inflight = ''
@@ -536,6 +549,74 @@ const server = http.createServer(async (req, res) => {
         })
         return json(res, 200, { liveId: s.liveId })
       }
+      case '/__mock/silent': {
+        // A long tool run with no live updates (e.g. a command producing lots of output).
+        const s = findSession()
+        if (!s) return json(res, 404, { detail: 'no session' })
+        goLive(s)
+        const secs = Number(q.seconds || 20)
+        addMessage(s, { role: 'user', text: q.prompt || 'Run the big job' })
+        s.inflightUser = q.prompt || 'Run the big job'
+        s.running = true
+        s.status = 'working'
+        s.inflight = ''
+        emit(s, 'message.start', {})
+        emit(s, 'tool.start', { tool_id: 'big1', name: 'terminal', context: 'big-job --all' })
+        void sleep(secs * 1000).then(async () => {
+          emit(s, 'tool.complete', { tool_id: 'big1', name: 'terminal', summary: 'done', duration_s: secs })
+          const reply = 'The big job finished: 12,345 rows processed.'
+          await stream(s, reply)
+          addMessage(s, { role: 'assistant', text: reply })
+          s.running = false
+          s.status = 'idle'
+          emit(s, 'message.complete', { text: reply, status: 'complete' })
+        })
+        return json(res, 200, { liveId: s.liveId })
+      }
+      case '/__mock/failhistory':
+        state.failHistory = Number(q.count || 1)
+        return json(res, 200, { ok: true })
+      case '/__mock/research': {
+        // Like the screenshot: commentary, a tool, thinking, another tool, then the answer.
+        // Hermes saves each segment as it goes; the in-flight text accumulates all deltas.
+        const s = findSession()
+        if (!s) return json(res, 404, { detail: 'no session' })
+        goLive(s)
+        const pause = Number(q.pause || 6) * 1000
+        const prompt = q.prompt || 'Is the night really clean?'
+        addMessage(s, { role: 'user', text: prompt })
+        s.inflightUser = prompt
+        s.running = true
+        s.status = 'working'
+        s.inflight = ''
+        emit(s, 'message.start', {})
+        void (async () => {
+          const comment = 'Fair hit on "clean" — first, the data:'
+          await stream(s, comment)
+          emit(s, 'message.interim', { text: comment, already_streamed: true })
+          addMessage(s, { role: 'assistant', text: comment })
+          emit(s, 'tool.start', { tool_id: 'r1', name: 'terminal', context: 'python3 query.py' })
+          await sleep(300)
+          emit(s, 'tool.complete', { tool_id: 'r1', name: 'terminal', summary: 'ok', duration_s: 0.3 })
+          addMessage(s, { role: 'tool', name: 'terminal', context: 'python3 query.py', tool_call_id: 'r1' })
+          emit(s, 'reasoning.delta', { text: 'Checking churn timestamps.' })
+          emit(s, 'tool.start', { tool_id: 'r2', name: 'terminal', context: 'python3 churn.py' })
+          await sleep(pause) // long silent tool — the phone may re-check meanwhile
+          emit(s, 'tool.complete', { tool_id: 'r2', name: 'terminal', summary: 'ok', duration_s: pause / 1000 })
+          addMessage(s, { role: 'tool', name: 'terminal', context: 'python3 churn.py', tool_call_id: 'r2' })
+          const answer = 'Final answer: the ceiling issue was real, so "clean" was wrong.'
+          await stream(s, answer)
+          addMessage(s, { role: 'assistant', text: answer })
+          s.running = false
+          s.status = 'idle'
+          s.inflight = ''
+          emit(s, 'message.complete', { text: answer, status: 'complete' })
+        })()
+        return json(res, 200, { liveId: s.liveId })
+      }
+      case '/__mock/cost':
+        state.readCostMs = Number(q.ms || 0)
+        return json(res, 200, { readCostMs: state.readCostMs })
       case '/__mock/mute': {
         const s = findSession()
         if (!s) return json(res, 404, { detail: 'no session' })
@@ -545,7 +626,7 @@ const server = http.createServer(async (req, res) => {
       case '/__mock/state': {
         const s = findSession()
         return json(res, 200, {
-          answers: state.answers, attachments: state.attachments, sockets: state.sockets.size, truncations: state.truncations || 0,
+          answers: state.answers, attachments: state.attachments, sockets: state.sockets.size, truncations: state.truncations || 0, fullReads: state.fullReads,
           ...(s ? { session: { title: s.title, model: s.model, provider: s.provider, reasoning: s.reasoning, messages: s.messages } } : {}),
         })
       }
@@ -638,14 +719,31 @@ server.on('upgrade', (req, socket, head) => {
   wss.handleUpgrade(req, socket, head, (ws) => {
     state.sockets.add(ws)
     send(ws, { jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', session_id: '', payload: { replay_epoch: 'mock', change_events: true } } })
+    // Like tui_gateway/ws.py: pings and answers are handled by the reader at once;
+    // RPCs run one at a time in arrival order. Reading a transcript costs time per message.
+    ws.chain = Promise.resolve()
     ws.on('message', (data) => {
       for (const line of String(data).split('\n')) {
         if (!line.trim()) continue
+        let frame
         try {
-          onFrame(ws, JSON.parse(line))
+          frame = JSON.parse(line)
         } catch {
-          /* ignore */
+          continue
         }
+        const immediate = frame.method === 'gateway.ping' || (typeof frame.id === 'string' && !frame.method)
+        if (immediate) {
+          onFrame(ws, frame)
+          continue
+        }
+        ws.chain = ws.chain.then(async () => {
+          const reads = ['session.activate', 'session.resume', 'session.history']
+          if (state.readCostMs && reads.includes(frame.method) && !frame.params?.omit_messages) {
+            const s = state.sessions.get(frame.params?.session_id) ?? state.live.get(frame.params?.session_id)
+            if (s) await sleep(state.readCostMs * s.messages.length)
+          }
+          if (ws.readyState === 1) onFrame(ws, frame)
+        })
       }
     })
     ws.on('close', () => {

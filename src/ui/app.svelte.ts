@@ -21,6 +21,9 @@ import {
   emptyTranscript,
   fromHistory,
   reconcile,
+  replaceTail,
+  inflightRemainder,
+  uniqueIds,
   lastUserIndex,
   type HistoryMessage,
   type Transcript,
@@ -61,6 +64,10 @@ export interface ChatState {
   info: ChatInfo
   /** Messages queued to run after the current turn (shown under the transcript). */
   queued: string[]
+  /** The first load is taking a while (big chat). */
+  slow: boolean
+  /** A turn finished but its saved version hasn't been loaded yet (retried until it is). */
+  needsSync: boolean
 }
 
 export interface ChatInfo {
@@ -108,7 +115,8 @@ interface JoinResult {
   running?: boolean | null
   status?: string | null
   info?: { title?: string; model?: string; provider?: string; reasoning_effort?: string }
-  inflight?: { assistant?: string; streaming?: boolean } | null
+  inflight?: { assistant?: string; user?: string; streaming?: boolean } | null
+  messages_omitted?: boolean | null
   open_requests?: { id: string; method: string; params: Record<string, unknown> }[] | null
   pending_approval?: Record<string, unknown> | null
   queued?: { user?: string } | null
@@ -197,6 +205,7 @@ export class AppState {
     addEventListener('hashchange', () => this.onRoute())
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') this.onForeground()
+      else this.hiddenAt = Date.now()
     })
     addEventListener('online', () => this.onForeground())
   }
@@ -256,9 +265,15 @@ export class AppState {
   private watchdog() {
     const chat = this.chat
     if (!chat || !chat.liveId || this.conn !== 'open' || document.visibilityState !== 'visible') return
+    // A finished turn whose saved version never loaded: try again.
+    if (!chat.transcript.running && chat.needsSync && !this.historyInFlight && Date.now() - this.lastSyncAttempt > 15_000) {
+      void this.refreshHistory(chat)
+      return
+    }
     if (!chat.transcript.running) return
     const now = Date.now()
-    if (now - this.lastChatEventAt > 8_000 && now - this.lastRejoin > 8_000) void this.join(true)
+    // A light check (no transcript): cheap even for huge chats.
+    if (now - this.lastChatEventAt > 10_000 && now - this.lastRejoin > 10_000) void this.join(true)
   }
 
   // ── connection lifecycle ───────────────────────────────────────────
@@ -266,7 +281,8 @@ export class AppState {
   private async onConnected() {
     await Promise.all([this.refreshProfiles(), this.refreshSessions(), this.refreshActive()])
     this.onRoute()
-    if (this.chat && (this.chat.storedId || this.chat.liveId)) void this.join(true)
+    // Live updates may have been missed while disconnected: refresh in the background.
+    if (this.chat && (this.chat.storedId || this.chat.liveId)) void this.join(true, { full: true })
   }
 
   /** Returning to the app: reconnect if needed and re-fetch anything asked meanwhile. */
@@ -278,8 +294,15 @@ export class AppState {
     }
     void this.refreshActive()
     void this.refreshSessions()
-    if (this.chat && (this.chat.liveId || this.chat.storedId)) void this.join(true)
+    if (this.chat && (this.chat.liveId || this.chat.storedId)) {
+      // Away for a while: messages may have been missed, so re-read the chat (in the
+      // background — what is on screen stays). A quick glance away only checks for asks.
+      const away = Date.now() - this.hiddenAt
+      void this.join(true, { full: this.hiddenAt > 0 && away > 15_000 })
+    }
   }
+
+  private hiddenAt = 0
 
   // ── routing ─────────────────────────────────────────────────────────
 
@@ -308,6 +331,8 @@ export class AppState {
       error: '',
       info: { model: '', provider: '', reasoning: '', yolo: false, approvalMode: '' },
       queued: [],
+      slow: false,
+      needsSync: false,
     }
     if (storedId && this.conn === 'open') void this.join(false)
   }
@@ -398,7 +423,14 @@ export class AppState {
     }, 600)
   }
 
-  async refreshActive() {
+  private activeInFlight: Promise<void> | null = null
+  /** Single-flight: Hermes answers one request at a time per connection, so never stack these. */
+  refreshActive(): Promise<void> {
+    if (!this.activeInFlight) this.activeInFlight = this.doRefreshActive().finally(() => (this.activeInFlight = null))
+    return this.activeInFlight
+  }
+
+  private async doRefreshActive() {
     if (this.conn !== 'open') return
     try {
       const res = await this.gw.request<{ sessions: Record<string, unknown>[] }>('session.active_list', {})
@@ -451,6 +483,11 @@ export class AppState {
       if (Date.now() - this.lastRejoin >= 4000) void this.join(true)
       return
     }
+    // Hermes is working on this chat but the view never saw the turn start (missed updates).
+    if ((l.status === 'working' || l.status === 'starting') && !chat.transcript.running) {
+      if (Date.now() - this.lastRejoin >= 4000) void this.join(true)
+      return
+    }
     if (l.status !== 'waiting') return
     if (this.prompts.some((p) => p.sessionId === l.id)) return
     if (Date.now() - this.lastRejoin < 4000) return
@@ -464,32 +501,74 @@ export class AppState {
    * (joins without displacing the desktop), `session.resume` otherwise. The
    * reply carries the transcript and every ask still waiting.
    */
-  async join(quiet: boolean) {
+  private joinInFlight: { promise: Promise<void>; full: boolean } | null = null
+
+  /**
+   * quiet=false: opening the chat (spinner until loaded).
+   * quiet=true:  background check. Light by default — no transcript, just
+   *              running state and waiting asks — because Hermes answers one
+   *              request at a time per connection and a big transcript can take
+   *              seconds to read. `full` re-reads the transcript in the background.
+   */
+  join(quiet: boolean, opts: { full?: boolean } = {}): Promise<void> {
     const chat = this.chat
-    if (!chat || this.conn !== 'open') return
+    if (!chat || this.conn !== 'open') return Promise.resolve()
+    const full = !quiet || !!opts.full || !chat.transcript.items.length
+    const pending = this.joinInFlight
+    // Never stack joins: a light check rides on anything in flight; a full read rides on a full one.
+    if (pending && (!full || pending.full)) return pending.promise
+    const promise = this.doJoin(chat, quiet, full).finally(() => {
+      if (this.joinInFlight?.promise === promise) this.joinInFlight = null
+    })
+    this.joinInFlight = { promise, full }
+    return promise
+  }
+
+  private async doJoin(chat: ChatState, quiet: boolean, full: boolean) {
     const seq = ++this.joinSeq
     this.lastRejoin = Date.now()
-    if (!quiet) chat.loading = true
+    let slowTimer: ReturnType<typeof setTimeout> | null = null
+    if (!quiet) {
+      chat.loading = true
+      slowTimer = setTimeout(() => (chat.slow = true), 4000)
+    }
     try {
       if (!quiet || Object.keys(this.live).length === 0) await this.refreshActive()
       const live = this.liveFor(chat.storedId) ?? (chat.liveId ? Object.values(this.live).find((l) => l.id === chat.liveId) : undefined)
+      const timeout = full ? 120_000 : 30_000
       let res: JoinResult
       if (live) {
-        res = await this.gw.request<JoinResult>('session.activate', { session_id: live.id })
+        res = await this.gw.request<JoinResult>('session.activate', { session_id: live.id, omit_messages: !full }, timeout)
       } else if (chat.storedId) {
-        res = await this.gw.request<JoinResult>('session.resume', this.scoped({ session_id: chat.storedId }))
+        res = await this.gw.request<JoinResult>(
+          'session.resume',
+          // inline_images=false: pictures arrive as "[image]" instead of re-sending every stored photo.
+          this.scoped({ session_id: chat.storedId, omit_messages: !full, inline_images: false }),
+          timeout,
+        )
       } else return
       if (seq !== this.joinSeq || this.chat !== chat) return
-      this.applySnapshot(chat, res)
+      this.applySnapshot(chat, res, full)
+      // The light check says the turn is over but this view never saw it finish: re-read once.
+      if (!full && !res.running && chat.transcript.running) {
+        chat.transcript.running = false
+        for (const i of chat.transcript.items) if (i.kind === 'assistant') i.streaming = false
+        chat.needsSync = true
+        void this.refreshHistory(chat)
+      }
     } catch (e) {
       if (seq !== this.joinSeq || this.chat !== chat) return
       if (!quiet) chat.error = (e as Error).message || 'Could not open this chat'
     } finally {
-      if (seq === this.joinSeq && this.chat === chat) chat.loading = false
+      if (slowTimer) clearTimeout(slowTimer)
+      if (seq === this.joinSeq && this.chat === chat) {
+        if (!quiet) chat.loading = false
+        chat.slow = false
+      }
     }
   }
 
-  private applySnapshot(chat: ChatState, res: JoinResult) {
+  private applySnapshot(chat: ChatState, res: JoinResult, full = true) {
     chat.liveId = res.session_id
     if (res.stored_session_id && !chat.storedId) chat.storedId = res.stored_session_id
     if (res.info?.title) chat.title = res.info.title
@@ -497,21 +576,32 @@ export class AppState {
     chat.error = ''
     const t = chat.transcript
     const running = !!res.running
+    if (!full || res.messages_omitted) {
+      this.applyLightSnapshot(chat, res)
+      return
+    }
     // Keep the live streaming row while a turn is in flight; the server's
     // history only has finished messages.
     const streamingTail = t.items.filter((i) => i.kind === 'assistant' && i.streaming)
     let fresh = fromHistory(res.messages ?? [])
     const inflightText = res.inflight?.assistant ?? ''
-    if (running && inflightText && streamingTail.length === 0) {
-      fresh = [...fresh, { kind: 'assistant', id: `inflight-${res.session_id}`, text: inflightText, reasoning: '', streaming: true }]
+    // In-flight text includes commentary the saved history already shows: add only the rest.
+    const remainder = running ? inflightRemainder(fresh, inflightText) : ''
+    if (running && remainder.trim() && streamingTail.length === 0) {
+      fresh = [...fresh, { kind: 'assistant', id: `inflight-${res.session_id}`, text: remainder.replace(/^\s+/, ''), reasoning: '', streaming: true }]
     }
+    if (!running) chat.needsSync = false
     // If live updates were missed, the server's in-flight text is ahead of ours.
     const tail = streamingTail[streamingTail.length - 1]
-    if (running && tail && tail.kind === 'assistant' && inflightText.length > tail.text.length) tail.text = inflightText
-    const settledCount = t.items.length - (running ? streamingTail.length : 0)
-    t.items = running && streamingTail.length
-      ? [...reconcile(t.items.slice(0, settledCount), fresh), ...streamingTail]
-      : reconcile(t.items, fresh)
+    if (running && tail && tail.kind === 'assistant' && remainder.trim().length > tail.text.length) tail.text = remainder.replace(/^\s+/, '')
+    // Tool calls still running aren't saved yet: keep them so they don't vanish mid-turn.
+    const freshTools = new Set(fresh.filter((i) => i.kind === 'tool').map((i) => (i as { toolId: string }).toolId))
+    const liveTools = running
+      ? t.items.slice(lastUserIndex(t.items) + 1).filter((i) => i.kind === 'tool' && i.status === 'running' && !freshTools.has(i.toolId))
+      : []
+    const keep = new Set([...liveTools, ...(running ? streamingTail : [])])
+    const settled = t.items.filter((i) => !keep.has(i))
+    t.items = running ? uniqueIds([...reconcile(settled, fresh), ...liveTools, ...streamingTail]) : reconcile(t.items, fresh)
     t.running = running
     if (!running) t.status = ''
 
@@ -520,6 +610,10 @@ export class AppState {
     if (queuedText && !chat.queued.includes(queuedText)) chat.queued = [queuedText]
     if (!queuedText && !running) chat.queued = []
 
+    this.applyAsks(res)
+  }
+
+  private applyAsks(res: JoinResult) {
     // The snapshot is authoritative: asks answered elsewhere while we were away disappear.
     let prompts = res.open_requests
       ? this.prompts.filter((p) => p.sessionId !== res.session_id)
@@ -535,14 +629,57 @@ export class AppState {
     this.prompts = prompts
   }
 
+  /** Running state, in-flight text, queue and asks — without touching the transcript. */
+  private applyLightSnapshot(chat: ChatState, res: JoinResult) {
+    const t = chat.transcript
+    const running = !!res.running
+    if (running) {
+      // A turn started on another device: show its prompt (Hermes sends no user text with message.start).
+      const user = res.inflight?.user?.trim()
+      const lastUser = [...t.items].reverse().find((i) => i.kind === 'user')
+      const streaming = t.items.some((i) => i.kind === 'assistant' && i.streaming)
+      if (user && !streaming && (!lastUser || lastUser.kind !== 'user' || lastUser.text.trim() !== user)) {
+        addUserMessage(t, user)
+      }
+      const tail = [...t.items].reverse().find((i) => i.kind === 'assistant' && i.streaming)
+      // Only the part of the in-flight text that isn't already on screen.
+      const settled = t.items.filter((i) => i !== tail)
+      const remainder = inflightRemainder(settled, res.inflight?.assistant ?? '').replace(/^\s+/, '')
+      if (remainder) {
+        if (tail && tail.kind === 'assistant') {
+          if (remainder.length > tail.text.length) tail.text = remainder
+        } else {
+          t.items.push({ kind: 'assistant', id: `inflight-${res.session_id}-${Date.now()}`, text: remainder, reasoning: '', streaming: true })
+        }
+      }
+      t.running = true
+    }
+    const queuedText = res.queued?.user ?? ''
+    if (queuedText && !chat.queued.includes(queuedText)) chat.queued = [queuedText]
+    if (!queuedText && !running) chat.queued = []
+    this.applyAsks(res)
+  }
+
+  private historyInFlight = false
+  private lastSyncAttempt = 0
+  /**
+   * After a turn ends, replace the live view of that turn with what Hermes saved
+   * (final answer, no streaming leftovers). One read per finished turn; if it
+   * fails (a big chat behind a slow server) the watchdog retries until it lands.
+   */
   private async refreshHistory(chat: ChatState) {
-    if (!chat.liveId) return
+    if (!chat.liveId || this.historyInFlight) return
+    this.historyInFlight = true
+    this.lastSyncAttempt = Date.now()
     try {
-      const res = await this.gw.request<{ messages: HistoryMessage[] }>('session.history', { session_id: chat.liveId })
+      const res = await this.gw.request<{ messages: HistoryMessage[] }>('session.history', { session_id: chat.liveId }, 120_000)
       if (this.chat !== chat || chat.transcript.running) return
-      chat.transcript.items = reconcile(chat.transcript.items, fromHistory(res.messages ?? []))
+      chat.transcript.items = replaceTail(chat.transcript.items, fromHistory(res.messages ?? []))
+      chat.needsSync = false
     } catch {
-      /* keep the live view */
+      /* keep the live view; the watchdog retries */
+    } finally {
+      this.historyInFlight = false
     }
   }
 
@@ -582,10 +719,14 @@ export class AppState {
       // A queued message starts running: move it from the queue into the chat.
       if (ev.type === 'message.start' && chat.queued.length && !chat.transcript.running) {
         addUserMessage(chat.transcript, chat.queued.shift()!)
+      } else if (ev.type === 'message.start' && !chat.transcript.running && Date.now() - this.lastLocalSend > 5_000) {
+        // A turn started elsewhere (desktop): fetch its prompt with a light check.
+        setTimeout(() => void this.join(true), 300)
       }
       const { needsSnapshot } = applyEvent(chat.transcript, ev)
       if (needsSnapshot) {
         this.prompts = this.prompts.filter((x) => x.sessionId !== chat.liveId || x.kind !== 'approval' || !x.legacy)
+        chat.needsSync = true
         void this.refreshHistory(chat)
         this.scheduleSessionsRefresh()
       }
@@ -625,7 +766,11 @@ export class AppState {
 
   // ── sending ────────────────────────────────────────────────────────
 
+  /** When this device last started a turn (so message.start isn't mistaken for a remote one). */
+  private lastLocalSend = 0
+
   async send(text: string, files: OutgoingFile[]) {
+    this.lastLocalSend = Date.now()
     const chat = this.chat
     if (!chat) return
     const body = text.trim()
@@ -690,6 +835,7 @@ export class AppState {
   }
 
   private async queuePrompt(chat: ChatState, sid: string, submitted: string, shown: string) {
+    this.lastLocalSend = Date.now()
     const res = await this.gw.request<{ status?: string }>('prompt.submit', { session_id: sid, text: submitted, queued: true })
     if (res?.status === 'queued') chat.queued.push(shown)
     else {
@@ -750,6 +896,7 @@ export class AppState {
         case 'send':
           if (r.notice) notice(r.notice)
           if (r.message) {
+            this.lastLocalSend = Date.now()
             addUserMessage(chat.transcript, r.display || line)
             this.lastChatEventAt = Date.now()
             await this.gw.request('prompt.submit', { session_id: sid, text: r.message })
@@ -836,6 +983,7 @@ export class AppState {
    * run it again. Uses Hermes' rewind: prompt.submit with confirm_truncate.
    */
   async rewindLast(text: string) {
+    this.lastLocalSend = Date.now()
     const chat = this.chat
     if (!chat?.liveId) return
     const body = text.trim()
@@ -988,3 +1136,5 @@ export class AppState {
 }
 
 export const app = new AppState()
+// Handy for debugging from the browser console (and used by the tests).
+;(globalThis as unknown as { __talariaApp: AppState }).__talariaApp = app

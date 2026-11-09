@@ -177,7 +177,10 @@
       <div class="working" aria-live="polite"><span class="spinner"></span> {status || 'Working…'}</div>
     {/if}
     {#if loading}
-      <div class="working"><span class="spinner"></span> Loading chat…</div>
+      <div class="working">
+        <span class="spinner"></span>
+        {app.chat?.slow ? 'Big chat — still loading, this can take a moment…' : 'Loading chat…'}
+      </div>
     {/if}
     {#each queued as q, i (i)}
       <div class="queued" data-testid="queued-msg">

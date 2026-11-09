@@ -65,7 +65,7 @@
       </details>
     {/if}
     {#if parsed && parsed.text}
-      <Markdown text={parsed.text} />
+      <Markdown text={parsed.text} streaming={item.streaming} />
     {/if}
     {#if parsed && parsed.media.length}
       <div class="files">

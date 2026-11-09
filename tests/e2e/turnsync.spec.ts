@@ -1,0 +1,77 @@
+import { expect, test } from '@playwright/test'
+import { login, openChat, resetMock } from './helpers'
+
+test.beforeEach(async ({ request }) => resetMock(request))
+
+const storedIdOf = async (page: import('@playwright/test').Page) =>
+  decodeURIComponent((await page.evaluate(() => location.hash)).replace('#/s/', ''))
+
+test('commentary + tools + a mid-turn re-check never duplicates text, and the answer appears', async ({ page, request }) => {
+  test.setTimeout(60_000)
+  await login(page)
+  await openChat(page, 'Welcome to the mock')
+  const id = encodeURIComponent(await storedIdOf(page))
+  await request.post(`/__mock/research?session=${id}&pause=8`)
+  await expect(page.getByText('Fair hit on "clean"')).toBeVisible()
+  // During the silent tool: the phone goes away and comes back (re-reads the chat).
+  await page.waitForTimeout(1500)
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await page.evaluate(() => {
+    // pretend we were away for a while
+    const app = (window as unknown as { __talariaApp?: { hiddenAt: number } }).__talariaApp
+    if (app) app.hiddenAt = Date.now() - 60_000
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await page.waitForTimeout(2000)
+  await expect(page.getByText('Fair hit on "clean"')).toHaveCount(1)
+  await expect(page.getByText('Final answer: the ceiling issue was real')).toBeVisible({ timeout: 20_000 })
+  await expect(page.locator('.working')).toHaveCount(0)
+  await page.waitForTimeout(1000)
+  await expect(page.getByText('Fair hit on "clean"')).toHaveCount(1)
+  await expect(page.getByTestId('tool-row')).toHaveCount(2)
+})
+
+test('a reconnect mid-turn does not duplicate the commentary', async ({ page, request }) => {
+  test.setTimeout(60_000)
+  await login(page)
+  await openChat(page, 'Welcome to the mock')
+  const id = encodeURIComponent(await storedIdOf(page))
+  await request.post(`/__mock/research?session=${id}&pause=8`)
+  await expect(page.getByTestId('tool-row')).toHaveCount(2)
+  await request.post('/__mock/drop') // full re-read on reconnect, mid-turn
+  await page.waitForTimeout(3000)
+  await expect(page.getByText('Fair hit on "clean"')).toHaveCount(1)
+  await expect(page.getByText('Final answer: the ceiling issue was real')).toBeVisible({ timeout: 25_000 })
+  await expect(page.getByText('Fair hit on "clean"')).toHaveCount(1)
+})
+
+test('the final answer appears even if the first read after the turn fails', async ({ page, request }) => {
+  test.setTimeout(90_000)
+  await login(page)
+  await openChat(page, 'Welcome to the mock')
+  const id = encodeURIComponent(await storedIdOf(page))
+  await request.post('/__mock/failhistory?count=1')
+  await request.post(`/__mock/mute?session=${id}`) // and the live updates never arrive
+  await request.post(`/__mock/research?session=${id}&pause=12`)
+  // No user action: the app notices the turn ended and keeps retrying until the saved version loads.
+  await expect(page.getByText('Final answer: the ceiling issue was real')).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByText('Fair hit on "clean"')).toHaveCount(1)
+})
+
+test('a tool call that is still running survives a mid-turn reconnect', async ({ page, request }) => {
+  test.setTimeout(60_000)
+  await login(page)
+  await openChat(page, 'Welcome to the mock')
+  const id = encodeURIComponent(await storedIdOf(page))
+  await request.post(`/__mock/research?session=${id}&pause=10`)
+  await expect(page.getByTestId('tool-row')).toHaveCount(2) // second tool is running (not saved yet)
+  await request.post('/__mock/drop') // reconnect → full re-read mid-turn
+  await page.waitForTimeout(3000)
+  await expect(page.getByTestId('tool-row')).toHaveCount(2)
+  await expect(page.getByText('Final answer: the ceiling issue was real')).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByTestId('tool-row')).toHaveCount(2)
+})
