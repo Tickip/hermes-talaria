@@ -327,6 +327,14 @@ export class AppState {
     const cameFromList = this.route.view === 'list'
     this.route = route
     this.drawerOpen = false
+    if (route.view === 'chat' && route.storedId) {
+      // Android app: the chat is on screen, so its notification is no longer news.
+      try {
+        ;(globalThis as { TalariaNotify?: { chatOpened(id: string): void } }).TalariaNotify?.chatOpened(route.storedId)
+      } catch {
+        /* not in the Android app */
+      }
+    }
     if (route.view === 'chat') {
       const same = this.chat && (route.storedId === null ? this.chat.storedId === null : this.chat.storedId === route.storedId)
       if (!same) this.openChat(route.storedId)

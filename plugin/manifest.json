@@ -3,7 +3,7 @@
   "label": "Talaria",
   "description": "Phone chat client. Open it on your phone and add it to the home screen.",
   "icon": "Smartphone",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "tab": { "path": "/talaria", "position": "end" },
   "entry": "loader.js"
 }

@@ -18,7 +18,8 @@ needs no extra server, proxy or certificates.
 ## Android app
 
 `android/` holds a small Android app that opens the Hermes Webapp or Talaria full
-screen like an installed app. See [android/README.md](android/README.md).
+screen like an installed app, and notifies you when Hermes needs an answer or
+finishes a reply. See [android/README.md](android/README.md).
 
 ## Install (on the machine running Hermes)
 

@@ -26,11 +26,43 @@ Long-press the app icon for **Server settings** and **Reload**.
 - Downloads (including ones the page generates) saved to Downloads
 - Links to other sites open in your normal browser
 - Microphone permission for pages that ask for it
+- **Notifications** when Hermes needs you (approval, question, password) or a
+  reply finishes, even with the app closed (see below)
+
+## Notifications
+
+The app keeps one light connection to your Hermes dashboard in the background
+and checks which chats are running. It talks to Hermes directly over your own
+network (your WireGuard tunnel when you are out); nothing goes through Google
+or any other service, and nothing needs installing on the server.
+
+- **Hermes needs you** · *chat name*: an approval, question or password prompt
+  is waiting. Tapping it opens that chat in Talaria. It disappears by itself once
+  the prompt is answered anywhere (phone or desktop).
+- **Hermes finished** · *chat name*: a reply is ready (can be turned off).
+- Nothing is shown while the app is on screen: you can already see it.
+
+The first time, Android asks to allow notifications. In **Server settings**
+(long-press the icon) you can turn them off, choose whether finished replies
+notify, and tap **Let it run in the background** so Android's battery saver does
+not pause the connection. Android also shows a quiet "Talaria" notification while
+the connection runs (a rule for background apps); long-press it and turn that
+category off to hide it.
+
+Battery: the phone only stays awake while Hermes is working on something, so a
+question asked mid-turn is noticed within about 10 seconds. When everything is
+idle it sleeps until Hermes pushes a change.
+
+It signs in with the same login as the app: if you sign out, notifications pause
+until you sign in again. The dashboard address is worked out from the server
+address (Talaria's own address, or port 9119 on the same machine for the Hermes
+Webapp); you can set it in settings if yours differs.
 
 ## Build
 
 ```bash
 cd android
+./gradlew testDebugUnitTest   # includes the watcher against the mock Hermes (needs Node and `npm ci`)
 ./gradlew assembleRelease
 # app/build/outputs/apk/release/app-release.apk
 ```

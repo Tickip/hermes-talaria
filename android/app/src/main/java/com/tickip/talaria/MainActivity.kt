@@ -47,8 +47,16 @@ class MainActivity : Activity() {
     companion object {
         const val ACTION_SERVER_CHANGED = "com.tickip.talaria.SERVER_CHANGED"
         const val ACTION_RELOAD = "com.tickip.talaria.RELOAD"
+        const val ACTION_OPEN_CHAT = "com.tickip.talaria.OPEN_CHAT"
+        const val EXTRA_CHAT = "chat"
         private const val REQ_FILES = 10
         private const val REQ_AUDIO = 11
+        private const val REQ_NOTIFY = 12
+
+        /** The app is on screen (the watcher skips notifications for what you can already see). */
+        @Volatile
+        var visible = false
+            private set
     }
 
     private lateinit var prefs: Prefs
@@ -79,10 +87,47 @@ class MainActivity : Activity() {
             openSettings()
             return
         }
-        if (savedInstanceState != null && web.restoreState(savedInstanceState) != null) {
+        val chat = intent?.takeIf { it.action == ACTION_OPEN_CHAT }?.getStringExtra(EXTRA_CHAT)
+        if (chat != null && chatUrl(chat) != null) {
+            loadedServer = server
+            openChat(chat)
+        } else if (savedInstanceState != null && web.restoreState(savedInstanceState) != null) {
             loadedServer = server
         } else {
             loadStart(server)
+        }
+        setUpNotifications()
+    }
+
+    // ── notifications ──────────────────────────────────────────────────
+
+    /** Ask once for permission to notify (Android 13+), then start the background watcher. */
+    private fun setUpNotifications() {
+        if (prefs.notify && !WatchService.canNotify(this) && !prefs.askedNotifyPermission && Build.VERSION.SDK_INT >= 33) {
+            prefs.askedNotifyPermission = true
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
+            return
+        }
+        WatchService.sync(this)
+    }
+
+    /** Talaria's address for one chat, or null when the app shows something without chat links. */
+    private fun chatUrl(key: String): String? {
+        val server = prefs.serverUrl ?: return null
+        if (!server.contains("/dashboard-plugins/talaria/")) return null
+        return server.substringBefore('#') + "#/s/" + Uri.encode(key)
+    }
+
+    private fun openChat(key: String) {
+        WatchService.clearFor(this, key)
+        val target = chatUrl(key) ?: return
+        val current = web.url
+        if (current != null && current.substringBefore('#') == target.substringBefore('#')) {
+            hideError()
+            web.evaluateJavascript("location.hash = ${jsString("#/s/" + Uri.encode(key))}", null)
+        } else {
+            hideError()
+            web.loadUrl(target)
         }
     }
 
@@ -90,18 +135,25 @@ class MainActivity : Activity() {
         super.onNewIntent(intent)
         when (intent.action) {
             ACTION_RELOAD -> retry()
-            ACTION_SERVER_CHANGED -> prefs.serverUrl?.let { loadStart(it, ignoreLast = true) }
+            ACTION_SERVER_CHANGED -> {
+                prefs.serverUrl?.let { loadStart(it, ignoreLast = true) }
+                setUpNotifications()
+            }
+            ACTION_OPEN_CHAT -> intent.getStringExtra(EXTRA_CHAT)?.let { openChat(it) }
         }
     }
 
     override fun onResume() {
         super.onResume()
+        visible = true
         web.onResume()
+        WatchService.sync(this)
         val server = prefs.serverUrl
         if (server != null && Prefs.origin(server) != Prefs.origin(loadedServer)) loadStart(server, ignoreLast = true)
     }
 
     override fun onPause() {
+        visible = false
         // Keep JS timers running: the page keeps its live connection while backgrounded
         // and re-syncs itself when it becomes visible again.
         web.onPause()
@@ -186,11 +238,12 @@ class MainActivity : Activity() {
             builtInZoomControls = false
             allowFileAccess = false
             allowContentAccess = true
-            userAgentString = "$userAgentString TalariaShell/0.1.0"
+            userAgentString = "$userAgentString TalariaShell/0.2.0"
         }
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
         web.addJavascriptInterface(DownloadBridge(), "TalariaShell")
+        web.addJavascriptInterface(ShellBridge(), "TalariaNotify")
 
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -316,6 +369,10 @@ class MainActivity : Activity() {
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        if (requestCode == REQ_NOTIFY) {
+            WatchService.sync(this)
+            return
+        }
         if (requestCode == REQ_AUDIO) {
             val request = pendingPermission
             pendingPermission = null
@@ -398,6 +455,14 @@ class MainActivity : Activity() {
 
     private fun jsString(s: String): String =
         "'" + s.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n") + "'"
+
+    /** Talaria tells the shell which chat is open, so its notification can be cleared. */
+    inner class ShellBridge {
+        @JavascriptInterface
+        fun chatOpened(key: String) {
+            runOnUiThread { WatchService.clearFor(this@MainActivity, key) }
+        }
+    }
 
     inner class DownloadBridge {
         @JavascriptInterface

@@ -36,7 +36,7 @@ Status: ☐ planned · ◐ in progress · ☑ done
 
 | # | Feature | Notes | Status |
 |---|---|---|---|
-| 14 | Push notifications | Phone buzzes when Hermes needs approval or finishes, even with the app closed. Needs a small service on the server and changes to the Android app. | ☐ |
+| 14 | Push notifications | Phone buzzes when Hermes needs approval or finishes, even with the app closed. Done in the Android app alone (background connection over your network), no server changes. | ☑ (0.7.0, Android 0.2.0) |
 | 15 | Usage display | Tokens/cost per chat and per day. | ☐ |
 | 16 | Scheduled jobs view | See, run and pause Hermes cron jobs. | ☐ |
 | 17 | Background processes | See what the agent is running and stop runaway ones. | ☐ |
@@ -46,6 +46,7 @@ Status: ☐ planned · ◐ in progress · ☑ done
 
 | Version | Change |
 |---|---|
+| 0.7.0 | Notifications in the Android app (needs you / finished); opening a chat clears its notification |
 | 0.6.0 | Chat list sidebar (wide screens) / drawer (phones) for switching chats |
 | 0.5.3 | Going back to the list and into the same chat refreshes it from Hermes |
 | 0.5.2 | No duplicated replies after tool calls (late or re-sent commentary, background checks); a desktop-started turn's prompt shows above its reply |

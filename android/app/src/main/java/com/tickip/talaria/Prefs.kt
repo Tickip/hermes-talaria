@@ -15,6 +15,29 @@ class Prefs(context: Context) {
         get() = sp.getString("last_url", null)
         set(value) = sp.edit().putString("last_url", value).apply()
 
+    /** Notifications from a background watcher. */
+    var notify: Boolean
+        get() = sp.getBoolean("notify", true)
+        set(value) = sp.edit().putBoolean("notify", value).apply()
+
+    var notifyFinished: Boolean
+        get() = sp.getBoolean("notify_finished", true)
+        set(value) = sp.edit().putBoolean("notify_finished", value).apply()
+
+    /** Asked for the notification permission once already. */
+    var askedNotifyPermission: Boolean
+        get() = sp.getBoolean("asked_notify_permission", false)
+        set(value) = sp.edit().putBoolean("asked_notify_permission", value).apply()
+
+    /** Hermes dashboard address the watcher talks to; empty = work it out from the server address. */
+    var dashboardOverride: String
+        get() = sp.getString("dashboard_url", "") ?: ""
+        set(value) = sp.edit().putString("dashboard_url", value).apply()
+
+    /** The dashboard the watcher should use, or null when there is no server yet. */
+    val dashboardUrl: String?
+        get() = dashboardOverride.takeIf { it.isNotBlank() }?.let { normalize(it) } ?: dashboardFor(serverUrl)
+
     companion object {
         /** "192.0.2.5:9120" → "http://192.0.2.5:9120/"; returns null when it is not a usable URL. */
         fun normalize(input: String): String? {
@@ -25,6 +48,20 @@ class Prefs(context: Context) {
             if (uri.scheme !in setOf("http", "https") || uri.host.isNullOrEmpty()) return null
             if (uri.path.isNullOrEmpty()) s += "/"
             return s
+        }
+
+        /**
+         * Talaria lives inside the dashboard, so its address gives the dashboard
+         * directly; for anything else (e.g. the Hermes Webapp on :9120) assume the
+         * dashboard's usual port on the same machine.
+         */
+        fun dashboardFor(server: String?): String? {
+            if (server == null) return null
+            val i = server.indexOf("/dashboard-plugins/")
+            if (i >= 0) return server.substring(0, i) + "/"
+            val uri = Uri.parse(server)
+            val host = uri.host ?: return null
+            return "${uri.scheme ?: "http"}://$host:9119/"
         }
 
         /** scheme://host:port, used to decide what stays inside the app. */
