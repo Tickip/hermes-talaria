@@ -5,6 +5,7 @@
   import Markdown from './Markdown.svelte'
   import ToolRow from './ToolRow.svelte'
   import FileChip from './FileChip.svelte'
+  import { clockTime, copyText } from './format'
 
   let { item, isLastUser = false, running = false }: { item: Item; isLastUser?: boolean; running?: boolean } = $props()
   let retrying = $state(false)
@@ -21,6 +22,15 @@
     }
   }
 
+  let copied = $state(false)
+  async function copyReply() {
+    if (item.kind !== 'assistant') return
+    const ok = await copyText(parsed?.text ?? item.text)
+    copied = ok
+    if (!ok) app.flash('Could not copy')
+    setTimeout(() => (copied = false), 1500)
+  }
+
   const parsed = $derived(item.kind === 'assistant' ? extractMedia(item.text) : null)
 </script>
 
@@ -32,14 +42,20 @@
         {#each item.images as src, i (i)}<img {src} alt="Attached" />{/each}
       </div>
     {/if}
+    {#if item.files?.length}
+      <div class="sent-files">
+        {#each item.files as name (name)}<span class="sent-file">📄 {name}</span>{/each}
+      </div>
+    {/if}
     {#if item.text.trim()}<div class="user-text">{item.text}</div>{/if}
   </div>
-  {#if isLastUser && !running && !app.editing}
-    <div class="user-actions">
+  <div class="user-actions">
+    {#if item.ts}<span class="time" data-testid="msg-time">{clockTime(item.ts)}</span>{/if}
+    {#if isLastUser && !running && !app.editing}
       <button onclick={() => (app.editing = item.text)} data-testid="edit-last">Edit</button>
       <button onclick={retry} disabled={retrying} data-testid="retry-last">{retrying ? 'Retrying…' : 'Retry'}</button>
-    </div>
-  {/if}
+    {/if}
+  </div>
 {:else if item.kind === 'assistant'}
   <div class="assistant" data-testid="msg-assistant">
     {#if item.reasoning.trim() && app.settings.showThinking}
@@ -56,6 +72,14 @@
         {#each parsed.media as m (m.path)}<FileChip media={m} />{/each}
       </div>
     {/if}
+    {#if !item.streaming && (item.text.trim() || item.ts)}
+      <div class="reply-actions">
+        {#if item.ts}<span class="time" data-testid="msg-time">{clockTime(item.ts)}</span>{/if}
+        {#if parsed?.text}
+          <button onclick={copyReply} data-testid="copy-reply">{copied ? 'Copied' : 'Copy'}</button>
+        {/if}
+      </div>
+    {/if}
   </div>
 {:else if item.kind === 'tool'}
   {#if app.settings.showTools}<ToolRow tool={item} />{/if}
@@ -67,8 +91,12 @@
   .user { align-self: flex-end; max-width: 88%; background: var(--user-bubble); border-radius: var(--radius) var(--radius) 4px var(--radius); padding: 10px 12px; }
   .user.steer { background: color-mix(in srgb, var(--accent) 14%, var(--user-bubble)); }
   .steer-label { font-size: 12px; color: var(--text-dim); margin-bottom: 2px; }
-  .user-actions { align-self: flex-end; display: flex; gap: 4px; margin-top: -6px; }
-  .user-actions button { border: 0; background: transparent; color: var(--text-dim); font-size: 13px; padding: 6px 10px; min-height: 32px; border-radius: 8px; }
+  .user-actions { align-self: flex-end; display: flex; align-items: center; gap: 4px; margin-top: -8px; min-height: 20px; }
+  .reply-actions { display: flex; align-items: center; gap: 4px; margin-top: 4px; margin-left: -6px; }
+  .time { font-size: 12px; color: var(--text-faint); padding: 0 6px; }
+  .sent-files { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; }
+  .sent-file { font-size: 13px; background: color-mix(in srgb, var(--bg) 40%, transparent); border-radius: 6px; padding: 4px 8px; overflow-wrap: anywhere; }
+  .reply-actions button, .user-actions button { border: 0; background: transparent; color: var(--text-dim); font-size: 13px; padding: 6px 10px; min-height: 32px; border-radius: 8px; }
   .user-actions button:active { background: var(--bg-raised); }
   .user-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
   .thumbs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }

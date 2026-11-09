@@ -14,6 +14,10 @@ export interface UserItem {
   rowId?: number
   /** A correction sent while Hermes was working. */
   steer?: boolean
+  /** Names of non-image files sent with this message (this device only). */
+  files?: string[]
+  /** Unix seconds. */
+  ts?: number
 }
 
 export interface AssistantItem {
@@ -22,6 +26,8 @@ export interface AssistantItem {
   text: string
   reasoning: string
   streaming: boolean
+  /** Unix seconds. */
+  ts?: number
 }
 
 export interface ToolItem {
@@ -85,24 +91,47 @@ function textOf(m: HistoryMessage): string {
   return ''
 }
 
+const FILE_REF_RE = /(^|\s)@file:(`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|\S+)/g
+
+/**
+ * Files sent with a message are referenced in its text as `@file:<path>`
+ * (Hermes' context reference). Show them as file labels, not raw paths.
+ */
+export function splitFileRefs(text: string): { text: string; files: string[] } {
+  const files: string[] = []
+  const rest = text.replace(FILE_REF_RE, (_m, lead: string, raw: string) => {
+    const q = raw[0]
+    const path = q && q === raw[raw.length - 1] && '`"\''.includes(q) && raw.length > 1 ? raw.slice(1, -1) : raw
+    files.push(path.split(/[\\/]/).pop() || path)
+    return lead
+  })
+  return { text: files.length ? rest.trim().replace(/\n{3,}/g, '\n\n') : text, files }
+}
+
 /** Build display items from a session.resume / session.activate / session.history snapshot. */
 export function fromHistory(messages: HistoryMessage[]): Item[] {
   const items: Item[] = []
   messages.forEach((m, index) => {
     const key = m.row_id != null ? `r${m.row_id}` : `h${index}`
     if (m.role === 'user') {
+      const { text: userText, files } = splitFileRefs(textOf(m))
       items.push({
         kind: 'user',
         id: key,
-        text: textOf(m),
+        text: userText,
+        ...(files.length ? { files } : {}),
         ...(m.row_id != null ? { rowId: m.row_id } : {}),
         ...(m.display_kind === 'steer' ? { steer: true } : {}),
+        ...(typeof m.timestamp === 'number' ? { ts: m.timestamp } : {}),
       })
     } else if (m.role === 'assistant') {
       const reasoning = (m.reasoning || m.reasoning_content || '') as string
       const text = textOf(m)
       if (!text.trim() && !reasoning.trim()) return
-      items.push({ kind: 'assistant', id: key, text, reasoning, streaming: false })
+      items.push({
+        kind: 'assistant', id: key, text, reasoning, streaming: false,
+        ...(typeof m.timestamp === 'number' ? { ts: m.timestamp } : {}),
+      })
     } else if (m.role === 'tool') {
       items.push({
         kind: 'tool',
@@ -140,7 +169,10 @@ export function reconcile(current: Item[], fresh: Item[]): Item[] {
     if (old && sameShape(old, next)) {
       const merged = { ...next, id: old.id } as Item
       // Keep local image previews for messages sent from this device.
-      if (old.kind === 'user' && merged.kind === 'user' && old.images) merged.images = old.images
+      if (old.kind === 'user' && merged.kind === 'user') {
+        if (old.images) merged.images = old.images
+        if (old.files) merged.files = old.files
+      }
       out.push(merged)
     } else out.push(next)
   }
@@ -159,7 +191,7 @@ function lastAssistantAfterTools(items: Item[]): AssistantItem | null {
 function streamingAssistant(t: Transcript): AssistantItem {
   const last = t.items[t.items.length - 1]
   if (last && last.kind === 'assistant' && last.streaming) return last
-  const item: AssistantItem = { kind: 'assistant', id: localId('a'), text: '', reasoning: '', streaming: true }
+  const item: AssistantItem = { kind: 'assistant', id: localId('a'), text: '', reasoning: '', streaming: true, ts: Date.now() / 1000 }
   t.items.push(item)
   return item
 }
@@ -281,8 +313,12 @@ export function lastUserIndex(items: Item[]): number {
 }
 
 /** Optimistic user row for a message sent from this device. */
-export function addUserMessage(t: Transcript, text: string, images?: string[], steer = false): UserItem {
-  const item: UserItem = { kind: 'user', id: localId('u'), text, images, ...(steer ? { steer: true } : {}) }
+export function addUserMessage(t: Transcript, text: string, images?: string[], steer = false, files?: string[]): UserItem {
+  const item: UserItem = {
+    kind: 'user', id: localId('u'), text, images, ts: Date.now() / 1000,
+    ...(steer ? { steer: true } : {}),
+    ...(files?.length ? { files } : {}),
+  }
   t.items.push(item)
   t.running = true
   return item

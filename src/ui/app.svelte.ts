@@ -72,10 +72,17 @@ export interface ModelChoice {
 
 export const REASONING_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh'] as const
 
-export interface OutgoingImage {
+/** Something attached in the composer: a picture, a PDF, or any other file. */
+export interface OutgoingFile {
+  kind: 'image' | 'pdf' | 'file'
   name: string
+  mime: string
+  size: number
   base64: string
+  /** Object URL for pictures (thumbnail); empty for other files. */
   previewUrl: string
+  /** Stable key for lists. */
+  key: string
 }
 
 interface JoinResult {
@@ -575,28 +582,49 @@ export class AppState {
 
   // ── sending ────────────────────────────────────────────────────────
 
-  async send(text: string, images: OutgoingImage[]) {
+  async send(text: string, files: OutgoingFile[]) {
     const chat = this.chat
     if (!chat) return
     const body = text.trim()
-    if (!body && images.length === 0) return
+    if (!body && files.length === 0) return
     if (this.conn !== 'open') {
       this.flash('Not connected yet')
       throw new Error('offline')
     }
     const sid = await this.ensureLive(chat)
-    for (const img of images) {
-      const r = await this.gw.request<{ attached?: boolean; message?: string }>('image.attach_bytes', {
-        session_id: sid,
-        content_base64: img.base64,
-        filename: img.name,
-      })
-      if (r && r.attached === false) throw new Error(r.message || `Could not attach ${img.name}`)
+    // Pictures and PDFs attach to the session's next turn; other files are
+    // staged and referenced from the prompt text (Hermes returns the reference).
+    const refs: string[] = []
+    for (const f of files) {
+      if (f.kind === 'image') {
+        const r = await this.gw.request<{ attached?: boolean; message?: string }>('image.attach_bytes', {
+          session_id: sid, content_base64: f.base64, filename: f.name,
+        }, 120_000)
+        if (r && r.attached === false) throw new Error(r.message || `Could not attach ${f.name}`)
+      } else if (f.kind === 'pdf') {
+        const r = await this.gw.request<{ attached?: boolean }>('pdf.attach', {
+          session_id: sid, content_base64: f.base64, filename: f.name,
+        }, 180_000)
+        if (r && r.attached === false) throw new Error(`Could not attach ${f.name}`)
+      } else {
+        const r = await this.gw.request<{ attached?: boolean; ref_text?: string }>('file.attach', {
+          session_id: sid, name: f.name, data_url: `data:${f.mime || 'application/octet-stream'};base64,${f.base64}`,
+        }, 180_000)
+        if (!r?.ref_text) throw new Error(`Could not attach ${f.name}`)
+        refs.push(r.ref_text)
+      }
     }
-    addUserMessage(chat.transcript, body, images.map((i) => i.previewUrl))
+    addUserMessage(
+      chat.transcript,
+      body,
+      files.filter((f) => f.kind === 'image').map((f) => f.previewUrl),
+      false,
+      files.filter((f) => f.kind !== 'image').map((f) => f.name),
+    )
     this.lastChatEventAt = Date.now()
+    const submitted = [...refs, body].filter((t) => t.trim()).join('\n\n')
     try {
-      await this.gw.request('prompt.submit', { session_id: sid, text: body || ' ' })
+      await this.gw.request('prompt.submit', { session_id: sid, text: submitted || ' ' })
     } catch (e) {
       chat.transcript.running = false
       chat.transcript.items.push({ kind: 'notice', id: `err-${Date.now()}`, text: (e as Error).message, level: 'error' })

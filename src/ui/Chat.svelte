@@ -81,7 +81,11 @@
   </div>
 {/if}
 
-<Composer running={chat.transcript.running} onsent={() => pinRequest++} />
+<Composer
+  running={chat.transcript.running}
+  draftKey={chat.storedId ?? `new:${app.profile ?? ''}`}
+  onsent={() => pinRequest++}
+/>
 
 <style>
   .profile-sub { display: block; font-size: 12px; font-weight: 400; color: var(--text-dim); }

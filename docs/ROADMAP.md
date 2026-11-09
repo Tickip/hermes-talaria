@@ -12,14 +12,15 @@ Status: ☐ planned · ◐ in progress · ☑ done
 | 7 | Model picker and reasoning effort per chat | Switch model/effort from the phone for the open chat. | ☑ |
 | 8 | Steer a running turn | Send a correction while Hermes is working instead of stopping it (`session.steer`). | ☑ |
 
-## Quick wins
+## Quick wins (done in 0.4.0)
 
 | # | Feature | Notes | Status |
 |---|---|---|---|
-| 2 | Copy a message or whole reply | Copy button on every message, not just code blocks. | ☐ |
-| 4 | Drafts survive | Half-typed text kept per chat across switches and restarts. | ☐ |
-| 5 | Timestamps | Subtle time on messages. | ☐ |
-| 6 | Send any file | PDFs, text, code (`file.attach`, `pdf.attach`), not just pictures. | ☐ |
+| 2 | Copy a message or whole reply | Copy button on every message, not just code blocks. | ☑ |
+| 4 | Drafts survive | Half-typed text kept per chat across switches and restarts. | ☑ |
+| 5 | Timestamps | Subtle time on messages. | ☑ |
+| 6 | Send any file | PDFs, text, code (`file.attach`, `pdf.attach`), not just pictures. | ☑ |
+| 6b | Paste or drop pictures into the message box | Screenshots and copied images attach instantly. | ☑ |
 
 ## Medium
 
@@ -44,6 +45,7 @@ Status: ☐ planned · ◐ in progress · ☑ done
 
 | Version | Change |
 |---|---|
+| 0.4.0 | Paste/drop pictures, send any file (PDFs, text, code), drafts that survive, timestamps, copy a reply |
 | 0.3.1 | Chat names can be cleared (the rename box no longer refills itself) |
 | 0.3.0 | Rename/delete chats, retry/edit last message, model and reasoning picker per chat, steer a running turn |
 | 0.2.1 | Self-healing when live updates are missed (stuck "working" after the first message); more space under the last message |

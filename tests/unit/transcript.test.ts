@@ -70,3 +70,14 @@ describe('transcript', () => {
     expect(merged[0]).toMatchObject({ images: ['blob:x'] })
   })
 })
+
+describe('file references in user messages', () => {
+  it('become file labels', async () => {
+    const { splitFileRefs } = await import('../../src/core/transcript')
+    expect(splitFileRefs('@file:/home/u/uploads/notes.txt\n\nread this')).toEqual({ text: 'read this', files: ['notes.txt'] })
+    expect(splitFileRefs('@file:"/tmp/my file.md" and @file:/a/b.py')).toEqual({ text: 'and', files: ['my file.md', 'b.py'] })
+    expect(splitFileRefs('email me at a@file:x')).toEqual({ text: 'email me at a@file:x', files: [] })
+    const items = fromHistory([{ role: 'user', text: '@file:/x/report.csv\n\nsummarize', row_id: 1 }])
+    expect(items[0]).toMatchObject({ text: 'summarize', files: ['report.csv'] })
+  })
+})

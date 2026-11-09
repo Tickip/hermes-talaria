@@ -158,7 +158,8 @@ async function stream(s, text, { chunk = 6, interval = 25 } = {}) {
   }
 }
 
-async function runTurn(s, text, { streamOpts } = {}) {
+async function runTurn(s, rawText, { streamOpts } = {}) {
+  let text = rawText
   s.running = true
   s.status = 'working'
   s.inflight = ''
@@ -195,6 +196,8 @@ async function runTurn(s, text, { streamOpts } = {}) {
     reply = longReply(40)
   } else {
     const images = s.pendingImages.length ? ` I received ${s.pendingImages.length} image(s).` : ''
+    const refs = [...text.matchAll(/@file:(\S+)/g)].map((m) => m[1])
+    if (refs.length) text = text.replace(/@file:\S+\s*/g, '').trim() + ` [files: ${refs.join(', ')}]`
     reply = `You said: "${text}".${images}\n\n\`\`\`js\nconsole.log(${JSON.stringify(text)})\n\`\`\``
   }
   s.pendingImages = []
@@ -267,6 +270,21 @@ const methods = {
     s.pendingImages.push(p.filename)
     state.attachments.push({ filename: p.filename, bytes: Buffer.from(p.content_base64 || '', 'base64').length })
     return { attached: true, name: p.filename }
+  },
+  'pdf.attach': (ws, p) => {
+    const s = state.live.get(p.session_id)
+    if (!s) throw rpcError(4007, 'session not found')
+    s.pendingImages.push(p.filename)
+    state.attachments.push({ kind: 'pdf', filename: p.filename, bytes: Buffer.from(p.content_base64 || '', 'base64').length })
+    return { attached: true, filename: p.filename, pages_attached: 1, pages: [], count: 1, text: '' }
+  },
+  'file.attach': (ws, p) => {
+    const s = state.live.get(p.session_id)
+    if (!s) throw rpcError(4007, 'session not found')
+    const b64 = String(p.data_url || '').split(',')[1] || ''
+    state.attachments.push({ kind: 'file', filename: p.name, bytes: Buffer.from(b64, 'base64').length })
+    const path = `/home/hermes/uploads/${p.name}`
+    return { attached: true, name: p.name, path, ref_path: path, ref_text: `@file:${path}`, uploaded: true }
   },
   'prompt.submit': (ws, p) => {
     const s = state.live.get(p.session_id)

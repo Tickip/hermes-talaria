@@ -31,7 +31,7 @@ test('pictures are attached before the prompt', async ({ page, request }) => {
   await login(page)
   await openChat(page, 'Welcome to the mock')
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
-  await page.getByTestId('image-input').setInputFiles({ name: 'cat.png', mimeType: 'image/png', buffer: png })
+  await page.getByTestId('file-input').setInputFiles({ name: 'cat.png', mimeType: 'image/png', buffer: png })
   await send(page, 'look at this')
   await expect(page.getByText('I received 1 image(s).')).toBeVisible()
   const state = await (await request.get('/__mock/state')).json()
