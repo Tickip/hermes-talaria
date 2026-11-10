@@ -206,11 +206,12 @@ function loadSettings(): Settings {
   return { ...DEFAULT_SETTINGS }
 }
 
-type Route = { view: 'list' } | { view: 'usage' } | { view: 'processes' } | { view: 'chat'; storedId: string | null }
+type Route = { view: 'list' } | { view: 'usage' } | { view: 'processes' } | { view: 'jobs' } | { view: 'chat'; storedId: string | null }
 
 function parseRoute(hash: string): Route {
   if (hash === '#/usage') return { view: 'usage' }
   if (hash === '#/processes') return { view: 'processes' }
+  if (hash === '#/jobs') return { view: 'jobs' }
   const m = hash.match(/^#\/s\/(.+)$/)
   if (m) return { view: 'chat', storedId: decodeURIComponent(m[1]) }
   if (hash === '#/new') return { view: 'chat', storedId: null }

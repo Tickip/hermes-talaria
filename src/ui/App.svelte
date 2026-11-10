@@ -7,6 +7,7 @@
   import Sidebar from './Sidebar.svelte'
   import Usage from './Usage.svelte'
   import Processes from './Processes.svelte'
+  import Jobs from './Jobs.svelte'
 
   onMount(() => {
     void app.init()
@@ -57,6 +58,8 @@
     <Usage />
   {:else if app.route.view === 'processes'}
     <Processes />
+  {:else if app.route.view === 'jobs'}
+    <Jobs />
   {:else}
     <SessionList />
   {/if}

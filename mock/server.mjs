@@ -50,6 +50,7 @@ function reset() {
   for (const x of state?.procs?.values() ?? []) clearInterval(x.timer)
   state = {
     procs: new Map(), // background processes: id → process
+    cron: seedCron(), // scheduled jobs: id → job
     authed: new Set(),
     tickets: new Set(),
     sessions: new Map(), // storedId → session
@@ -101,6 +102,25 @@ function goLive(s) {
   }
   return s
 }
+
+// ── scheduled jobs (Hermes cron) ────────────────────────────────────────
+function seedCron() {
+  const iso = (msAgo) => new Date(Date.now() - msAgo).toISOString()
+  const jobs = [
+    { id: 'job_digest', name: 'Morning news digest', prompt: 'Summarise overnight headlines on local AI and email me the top 5.', schedule_display: 'Every day at 07:30', enabled: true, state: 'scheduled', deliver: 'local', model: 'qwen3-32b', last_run_at: iso(3 * 3600e3), next_run_at: iso(-20 * 3600e3), last_status: 'ok', last_error: null, profile: 'default', runs: [] },
+    { id: 'job_backup', name: 'Check backups', prompt: null, script: 'restic -r /mnt/backup snapshots --latest 1', no_agent: true, schedule_display: 'Every 6 hours', enabled: true, state: 'scheduled', deliver: 'local', last_run_at: iso(5 * 3600e3), next_run_at: iso(-3600e3), last_status: 'error', last_error: 'repository is locked by PID 4411', profile: 'default', runs: [] },
+    { id: 'job_weekly', name: 'Weekly repo report', prompt: 'Go through my GitHub repos and write a short report of what changed this week.', schedule_display: 'Mondays at 09:00', enabled: false, state: 'paused', deliver: 'local', model: 'qwen3-32b', last_run_at: iso(8 * 86400e3), next_run_at: null, last_status: 'ok', last_error: null, profile: 'default', runs: [] },
+  ]
+  for (const j of jobs) {
+    if (!j.last_run_at) continue
+    const t = Date.parse(j.last_run_at) / 1000
+    j.runs.push({ id: `cron_${j.id}_${Math.round(t)}`, title: `${j.name} run`, started_at: t, ended_at: t + 95, last_active: t + 95, message_count: 4, end_reason: j.last_status === 'error' ? 'error' : 'completed', is_active: false, source: 'cron' })
+    j.runs.push({ id: `cron_${j.id}_${Math.round(t - 86400)}`, title: `${j.name} run`, started_at: t - 86400, ended_at: t - 86400 + 80, last_active: t - 86400 + 80, message_count: 4, end_reason: 'completed', is_active: false, source: 'cron' })
+  }
+  return new Map(jobs.map((j) => [j.id, j]))
+}
+const cronTimers = new Map()
+const publicJob = (j) => { const { runs, ...rest } = j; return rest }
 
 // ── background processes ────────────────────────────────────────────────
 function procRow(x) {
@@ -697,6 +717,9 @@ const server = http.createServer(async (req, res) => {
         s.muted = q.off !== '1'
         return json(res, 200, { muted: s.muted })
       }
+      case '/__mock/cronspeed':
+        state.cronRunMs = Number(q.ms || 1500)
+        return json(res, 200, { ok: true })
       case '/__mock/proc': {
         // The agent starts a background process in this chat (e.g. a dev server).
         const s = findSession()
@@ -746,6 +769,41 @@ const server = http.createServer(async (req, res) => {
     const t = randomBytes(16).toString('hex')
     state.tickets.add(t)
     return json(res, 200, { ticket: t, ttl_seconds: 30 })
+  }
+  // Scheduled jobs, as /api/cron/* serves them.
+  if (path === '/api/cron/jobs' && req.method === 'GET') return json(res, 200, [...state.cron.values()].map(publicJob))
+  const cm = path.match(/^\/api\/cron\/jobs\/([^/]+)(?:\/(runs|pause|resume|trigger|cancel))?$/)
+  if (cm) {
+    const j = state.cron.get(decodeURIComponent(cm[1]))
+    if (!j) return json(res, 404, { detail: 'Job not found' })
+    const action = cm[2]
+    if (!action && req.method === 'GET') return json(res, 200, publicJob(j))
+    if (action === 'runs') return json(res, 200, { runs: [...j.runs].sort((a, b) => b.started_at - a.started_at), limit: 20 })
+    if (req.method !== 'POST') return json(res, 405, {})
+    if (action === 'pause') Object.assign(j, { enabled: false, state: 'paused', next_run_at: null })
+    if (action === 'resume') Object.assign(j, { enabled: true, state: 'scheduled', next_run_at: new Date(Date.now() + 3600e3).toISOString() })
+    if (action === 'trigger') {
+      if (j.runs.some((r) => r.is_active)) return json(res, 409, { detail: 'Job is already running or was claimed by another scheduler' })
+      const t = Date.now() / 1000
+      const run = { id: `cron_${j.id}_${Math.round(t)}`, title: `${j.name} run`, started_at: t, ended_at: null, last_active: t, message_count: 1, end_reason: null, is_active: true, source: 'cron' }
+      j.runs.push(run)
+      Object.assign(j, { last_run_at: new Date().toISOString(), state: 'running' })
+      const ms = Number(state.cronRunMs ?? 1500)
+      cronTimers.set(run.id, setTimeout(() => {
+        Object.assign(run, { ended_at: Date.now() / 1000, is_active: false, end_reason: 'completed', message_count: 4 })
+        Object.assign(j, { state: j.enabled ? 'scheduled' : 'paused', last_status: 'ok', last_error: null })
+      }, ms))
+      return json(res, 200, publicJob(j))
+    }
+    if (action === 'cancel') {
+      const run = j.runs.find((r) => r.is_active)
+      if (!run) return json(res, 200, { cancelled: false, job_id: j.id })
+      clearTimeout(cronTimers.get(run.id))
+      Object.assign(run, { ended_at: Date.now() / 1000, is_active: false, end_reason: 'cancelled' })
+      Object.assign(j, { state: j.enabled ? 'scheduled' : 'paused', last_status: 'cancelled' })
+      return json(res, 200, { cancelled: true, job_id: j.id })
+    }
+    return json(res, 200, publicJob(j))
   }
   // Usage per day, as /api/analytics/usage serves it (local models: no cost).
   if (path === '/api/analytics/usage' && req.method === 'GET') {

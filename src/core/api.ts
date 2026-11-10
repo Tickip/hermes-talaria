@@ -32,6 +32,68 @@ export async function usageReport(days: number, profile: string | null): Promise
   return jsonOrThrow<UsageReport>(res, 'Loading usage')
 }
 
+/** A job Hermes runs on a schedule (its built-in scheduler, not the system crontab). */
+export interface CronJob {
+  id: string
+  name?: string | null
+  prompt?: string | null
+  script?: string | null
+  no_agent?: boolean | null
+  schedule_display?: string | null
+  schedule?: { display?: string; expr?: string } | null
+  enabled: boolean
+  state?: string | null
+  deliver?: string | null
+  model?: string | null
+  workdir?: string | null
+  last_run_at?: string | null
+  next_run_at?: string | null
+  last_status?: string | null
+  last_error?: string | null
+  last_delivery_error?: string | null
+  profile?: string | null
+  profile_name?: string | null
+}
+
+/** One run of a job: an agent session (openable as a chat) or a script-only fire. */
+export interface CronRun {
+  id?: string | null
+  title?: string | null
+  started_at?: number | string | null
+  ended_at?: number | string | null
+  end_reason?: string | null
+  status?: string | null
+  error?: string | null
+  is_active?: boolean
+  message_count?: number | null
+  profile?: string | null
+}
+
+function cronPath(id: string, action = '', profile?: string | null): string {
+  const q = profile ? `?${new URLSearchParams({ profile })}` : ''
+  return `/api/cron/jobs/${encodeURIComponent(id)}${action ? `/${action}` : ''}${q}`
+}
+
+/** Every scheduled job (all profiles). */
+export async function listCronJobs(): Promise<CronJob[]> {
+  const res = await api('/api/cron/jobs?profile=all')
+  const body = await jsonOrThrow<CronJob[] | { jobs: CronJob[] }>(res, 'Loading scheduled jobs')
+  return Array.isArray(body) ? body : (body.jobs ?? [])
+}
+
+export async function cronJobRuns(job: CronJob, limit = 10): Promise<CronRun[]> {
+  const res = await api(cronPath(job.id, 'runs', job.profile) + `${job.profile ? '&' : '?'}limit=${limit}`)
+  const body = await jsonOrThrow<{ runs?: CronRun[] }>(res, 'Loading runs')
+  return body.runs ?? []
+}
+
+/** pause / resume / trigger (run now) / cancel (stop the current run). */
+export async function cronAction(job: CronJob, action: 'pause' | 'resume' | 'trigger' | 'cancel'): Promise<unknown> {
+  const res = await api(cronPath(job.id, action, job.profile), { method: 'POST' })
+  const what = { pause: 'Pausing', resume: 'Resuming', trigger: 'Starting the job', cancel: 'Stopping the run' }[action]
+  return jsonOrThrow<unknown>(res, what)
+}
+
 /**
  * HTTP side of the Hermes dashboard: base path, login, WebSocket tickets, files.
  *
