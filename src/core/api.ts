@@ -1,3 +1,37 @@
+export interface UsageDay {
+  day: string
+  input_tokens: number
+  output_tokens: number
+  reasoning_tokens?: number
+  estimated_cost?: number
+  actual_cost?: number
+  sessions: number
+  api_calls: number
+}
+
+export interface UsageReport {
+  daily: UsageDay[]
+  by_model: { model: string; input_tokens: number; output_tokens: number; estimated_cost?: number; sessions: number; api_calls: number }[]
+  totals: {
+    total_input: number
+    total_output: number
+    total_reasoning?: number
+    total_estimated_cost?: number
+    total_actual_cost?: number
+    total_sessions: number
+    total_api_calls: number
+  }
+  period_days: number
+}
+
+/** Token use per day, from what Hermes saved for each chat. */
+export async function usageReport(days: number, profile: string | null): Promise<UsageReport> {
+  const q = new URLSearchParams({ days: String(days) })
+  if (profile) q.set('profile', profile)
+  const res = await api(`/api/analytics/usage?${q}`)
+  return jsonOrThrow<UsageReport>(res, 'Loading usage')
+}
+
 /**
  * HTTP side of the Hermes dashboard: base path, login, WebSocket tickets, files.
  *

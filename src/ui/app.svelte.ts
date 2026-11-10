@@ -45,6 +45,24 @@ export interface SessionRow {
   pinned: boolean
 }
 
+/** What `session.usage` reports: counts from the model server's own replies. */
+export interface ChatUsage {
+  model?: string
+  input?: number
+  output?: number
+  reasoning?: number
+  total?: number
+  calls?: number
+  context_used?: number
+  context_max?: number
+  context_percent?: number
+  context_estimated?: boolean
+  avg_latency_s?: number
+  avg_tps?: number
+  cache_hit_pct?: number
+  compressions?: number
+}
+
 export interface LiveSession {
   id: string
   sessionKey: string
@@ -164,7 +182,10 @@ function loadSettings(): Settings {
   return { ...DEFAULT_SETTINGS }
 }
 
-function parseRoute(hash: string): { view: 'list' } | { view: 'chat'; storedId: string | null } {
+type Route = { view: 'list' } | { view: 'usage' } | { view: 'chat'; storedId: string | null }
+
+function parseRoute(hash: string): Route {
+  if (hash === '#/usage') return { view: 'usage' }
   const m = hash.match(/^#\/s\/(.+)$/)
   if (m) return { view: 'chat', storedId: decodeURIComponent(m[1]) }
   if (hash === '#/new') return { view: 'chat', storedId: null }
@@ -186,7 +207,7 @@ export class AppState {
   sessionsLoaded = $state(false)
   sessionsError = $state('')
   live = $state<Record<string, LiveSession>>({})
-  route = $state<{ view: 'list' } | { view: 'chat'; storedId: string | null }>(parseRoute(location.hash))
+  route = $state<Route>(parseRoute(location.hash))
   chat = $state<ChatState | null>(null)
   prompts = $state<Prompt[]>([])
   settings = $state(loadSettings())
@@ -348,6 +369,13 @@ export class AppState {
       // background so going back and in again always shows the saved truth.
       else if (cameFromList && this.chat?.liveId && this.conn === 'open') void this.join(true, { full: true })
     }
+  }
+
+  /** Token use of the open chat so far (live sessions only). */
+  async chatUsage(): Promise<ChatUsage | null> {
+    const chat = this.chat
+    if (!chat?.liveId || this.conn !== 'open') return null
+    return this.gw.request<ChatUsage>('session.usage', { session_id: chat.liveId }, 20_000)
   }
 
   /** Throw away what is on screen and load the chat from Hermes again (same as opening another chat and coming back). */

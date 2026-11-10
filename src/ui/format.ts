@@ -1,3 +1,18 @@
+/** 1234 → "1.2k", 3_400_000 → "3.4M". */
+export function compactNumber(n?: number | null): string {
+  const v = Number(n || 0)
+  if (v < 1000) return String(Math.round(v))
+  if (v < 1_000_000) return `${(v / 1000).toFixed(v < 10_000 ? 1 : 0)}k`
+  return `${(v / 1_000_000).toFixed(v < 10_000_000 ? 1 : 0)}M`
+}
+
+/** Dollars, or '' when there is nothing to show (local models have no price). */
+export function money(usd?: number | null): string {
+  const v = Number(usd || 0)
+  if (!v) return ''
+  return v < 0.01 ? '<$0.01' : `$${v.toFixed(2)}`
+}
+
 export function relativeTime(epochSeconds: number, now = Date.now()): string {
   if (!epochSeconds) return ''
   const ms = epochSeconds > 1e12 ? epochSeconds : epochSeconds * 1000

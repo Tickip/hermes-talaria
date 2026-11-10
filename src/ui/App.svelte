@@ -5,6 +5,7 @@
   import SessionList from './SessionList.svelte'
   import Chat from './Chat.svelte'
   import Sidebar from './Sidebar.svelte'
+  import Usage from './Usage.svelte'
 
   onMount(() => {
     void app.init()
@@ -51,6 +52,8 @@
       <button class="scrim" aria-label="Close chat list" onclick={() => app.toggleSidebar(false)}></button>
       <Sidebar overlay />
     {/if}
+  {:else if app.route.view === 'usage'}
+    <Usage />
   {:else}
     <SessionList />
   {/if}

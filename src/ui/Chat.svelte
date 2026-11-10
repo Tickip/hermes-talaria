@@ -8,11 +8,12 @@
   import ModelPicker from './ModelPicker.svelte'
   import ChatActions from './ChatActions.svelte'
   import Approvals from './Approvals.svelte'
+  import ChatUsageView from './ChatUsageView.svelte'
   import type { Item } from '../core/transcript'
 
   let { chat }: { chat: ChatState } = $props()
   let menuOpen = $state(false)
-  let sheet = $state<'model' | 'actions' | 'approvals' | null>(null)
+  let sheet = $state<'model' | 'actions' | 'approvals' | 'usage' | null>(null)
 
   // ── search inside this chat ──
   let searching = $state(false)
@@ -87,6 +88,7 @@
     <button class="menu-item" onclick={() => { menuOpen = false; sheet = 'approvals' }} data-testid="approvals-button">
       🛡 Approvals{#if chat.info.yolo} · <span class="warn">skipped in this chat</span>{:else if chat.info.approvalMode} · {chat.info.approvalMode}{/if}
     </button>
+    <button class="menu-item" onclick={() => { menuOpen = false; sheet = 'usage' }} data-testid="usage-button">📊 Usage and context</button>
     {#if chat.storedId}
       <button class="menu-item" onclick={() => { menuOpen = false; app.reloadChat() }} data-testid="reload-chat">🔄 Reload chat</button>
       <button class="menu-item" onclick={() => { menuOpen = false; sheet = 'actions' }}>✏️ Rename, pin or delete chat</button>
@@ -97,6 +99,10 @@
 {#if sheet === 'model'}
   <Sheet title="Model & reasoning" onclose={() => (sheet = null)}>
     <ModelPicker onclose={() => (sheet = null)} />
+  </Sheet>
+{:else if sheet === 'usage'}
+  <Sheet title="Usage" onclose={() => (sheet = null)}>
+    <ChatUsageView />
   </Sheet>
 {:else if sheet === 'approvals'}
   <Sheet title="Approvals" onclose={() => (sheet = null)}>

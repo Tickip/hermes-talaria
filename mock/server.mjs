@@ -251,6 +251,17 @@ const methods = {
       .sort((a, b) => b.lastActive - a.lastActive)
       .map((s) => ({ id: s.storedId, title: s.title, preview: s.messages.find((m) => m.role === 'user')?.text ?? '', started_at: s.lastActive, message_count: s.messages.length, source: 'tui' })),
   }),
+  'session.usage': (ws, p) => {
+    const s = state.live.get(p.session_id)
+    if (!s) throw rpcError(4007, 'session not found')
+    const n = s.messages.length
+    return {
+      model: s.model, input: 12000 + n * 900, output: 800 + n * 160, reasoning: n * 40, prompt: 12000 + n * 900,
+      completion: 800 + n * 160, total: 12800 + n * 1060, calls: Math.max(1, Math.ceil(n / 2)),
+      context_used: 9000 + n * 300, context_max: 32768, context_percent: Math.min(100, Math.round(((9000 + n * 300) / 32768) * 100)),
+      context_source: 'provider_usage', context_estimated: false, avg_latency_s: 2.4, avg_tps: 38.5,
+    }
+  },
   'session.active_list': () => ({
     sessions: [...state.live.values()].map((s) => ({ id: s.liveId, session_key: s.storedId, status: s.status, title: s.title, last_active: s.lastActive, message_count: s.messages.length, model: 'mock', preview: '', started_at: s.startedAt, current: false })),
   }),
@@ -673,6 +684,27 @@ const server = http.createServer(async (req, res) => {
     const t = randomBytes(16).toString('hex')
     state.tickets.add(t)
     return json(res, 200, { ticket: t, ttl_seconds: 30 })
+  }
+  // Usage per day, as /api/analytics/usage serves it (local models: no cost).
+  if (path === '/api/analytics/usage' && req.method === 'GET') {
+    const days = Number(url.searchParams.get('days') || 30)
+    const daily = []
+    for (let i = days - 1; i >= 0; i--) {
+      if (i % 4 === 2) continue // some days unused
+      const d = new Date(Date.now() - i * 86400000)
+      const day = d.toISOString().slice(0, 10)
+      const input = 40000 + ((i * 7919) % 90000)
+      const output = 3000 + ((i * 104729) % 9000)
+      daily.push({ day, input_tokens: input, output_tokens: output, cache_read_tokens: 0, reasoning_tokens: Math.round(output / 5), estimated_cost: 0, actual_cost: 0, sessions: 1 + (i % 3), api_calls: 6 + (i % 9) })
+    }
+    const sum = (k) => daily.reduce((a, r) => a + r[k], 0)
+    return json(res, 200, {
+      daily,
+      by_model: [{ model: 'qwen3-32b', input_tokens: Math.round(sum('input_tokens') * 0.8), output_tokens: Math.round(sum('output_tokens') * 0.8), estimated_cost: 0, sessions: 20, api_calls: 120 },
+        { model: 'llama-3.3-70b', input_tokens: Math.round(sum('input_tokens') * 0.2), output_tokens: Math.round(sum('output_tokens') * 0.2), estimated_cost: 0, sessions: 5, api_calls: 30 }],
+      totals: { total_input: sum('input_tokens'), total_output: sum('output_tokens'), total_cache_read: 0, total_reasoning: sum('reasoning_tokens'), total_estimated_cost: 0, total_actual_cost: 0, total_sessions: sum('sessions'), total_api_calls: sum('api_calls') },
+      period_days: days,
+    })
   }
   // Session list as the dashboard serves it (includes pinned).
   if (path === '/api/sessions' && req.method === 'GET') {

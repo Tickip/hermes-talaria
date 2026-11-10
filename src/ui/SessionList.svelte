@@ -42,6 +42,7 @@
 {/if}
 {#if menuOpen}
   <div class="menu">
+    <button class="btn" onclick={() => { menuOpen = false; app.navigate('#/usage') }} data-testid="usage-link">📊 Usage</button>
     <button class="btn" onclick={() => { menuOpen = false; void app.logout() }}>Sign out</button>
   </div>
 {/if}
@@ -104,7 +105,7 @@
   .pname { font-weight: 500; }
   .pmeta { font-size: 12px; color: var(--text-dim); }
   .pad { padding: 10px 16px; }
-  .menu { display: flex; justify-content: flex-end; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+  .menu { display: flex; justify-content: flex-end; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
   .search { padding: 10px 12px 6px; }
   .search input { width: 100%; background: var(--bg-raised); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; min-height: 44px; font-size: 16px; }
   .list { flex: 1; overflow-y: auto; padding: 4px 0 96px; }
