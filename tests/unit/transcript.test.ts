@@ -174,3 +174,19 @@ describe('interim commentary', () => {
     expect(t.items.filter((i) => i.kind === 'assistant')).toHaveLength(1)
   })
 })
+
+describe('compaction restatement', () => {
+  it('is a quiet note, not a new message, so the turn still starts at your prompt', async () => {
+    const { fromHistory, lastUserIndex, stripRestated } = await import('../../src/core/transcript')
+    const items = fromHistory([
+      { role: 'user', text: 'Reevaluate' },
+      { role: 'assistant', text: 'Looking.' },
+      { role: 'user', text: '[STILL IN PROGRESS — this is the active request, restated after the compaction boundary because it was not finished yet. Continue it; do not start over.]\nReevaluate' },
+      { role: 'assistant', text: 'Continuing.' },
+    ] as never)
+    expect(items.map((i) => i.kind)).toEqual(['user', 'assistant', 'notice', 'assistant'])
+    expect(lastUserIndex(items)).toBe(0)
+    expect(stripRestated('[STILL IN PROGRESS — x.]\nReevaluate')).toEqual({ text: 'Reevaluate', restated: true })
+    expect(stripRestated('plain')).toEqual({ text: 'plain', restated: false })
+  })
+})

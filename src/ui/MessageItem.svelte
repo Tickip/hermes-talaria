@@ -89,7 +89,7 @@
     <div class="cmd-text">{item.text}</div>
   </div>
 {:else}
-  <div class="notice" class:error={item.level === 'error'}>{item.text}</div>
+  <div class="notice" class:error={item.level === 'error'} data-testid={item.compacted ? 'compacted-note' : undefined}>{item.text}</div>
 {/if}
 
 <style>

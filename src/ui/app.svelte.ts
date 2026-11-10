@@ -26,6 +26,7 @@ import {
   inflightRemainder,
   uniqueIds,
   lastUserIndex,
+  stripRestated,
   type HistoryMessage,
   type Transcript,
 } from '../core/transcript'
@@ -1027,7 +1028,7 @@ export class AppState {
     const running = !!res.running
     if (running) {
       // A turn started on another device: show its prompt (Hermes sends no user text with message.start).
-      const user = res.inflight?.user?.trim()
+      const user = stripRestated(res.inflight?.user ?? '').text.trim()
       // The turn's own prompt, not a correction sent during it (corrections belong to the running turn).
       const lastUser = t.items[lastUserIndex(t.items)]
       if (user && (!lastUser || lastUser.kind !== 'user' || lastUser.text.trim() !== user)) {

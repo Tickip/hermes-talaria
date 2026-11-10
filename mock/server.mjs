@@ -749,6 +749,16 @@ const server = http.createServer(async (req, res) => {
         settle(s, req.id, req.method === 'approval' ? { choice: 'once' } : { answers: { q1: 'red' } })
         return json(res, 200, { ok: true })
       }
+      case '/__mock/compact': {
+        // Hermes compacts the context mid-turn and restates the running request as a user row.
+        const s = findSession()
+        if (!s) return json(res, 404, { detail: 'no session' })
+        const restated = `[STILL IN PROGRESS — this is the active request, restated after the compaction boundary because it was not finished yet. Continue it; do not start over.]\n${s.inflightUser ?? ''}`
+        addMessage(s, { role: 'user', text: restated })
+        s.inflightUser = restated
+        broadcast('sessions.changed', {})
+        return json(res, 200, { ok: true })
+      }
       case '/__mock/cronspeed':
         state.cronRunMs = Number(q.ms || 1500)
         return json(res, 200, { ok: true })

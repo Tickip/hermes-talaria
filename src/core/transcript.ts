@@ -50,6 +50,8 @@ export interface NoticeItem {
   level: 'info' | 'error'
   /** Set for slash-command output: shown as a block under the command line. */
   command?: string
+  /** Hermes's compaction restatement, shown as a quiet note. */
+  compacted?: boolean
 }
 
 export type Item = UserItem | AssistantItem | ToolItem | NoticeItem
@@ -111,10 +113,29 @@ export function splitFileRefs(text: string): { text: string; files: string[] } {
 }
 
 /** Build display items from a session.resume / session.activate / session.history snapshot. */
+/**
+ * When Hermes compacts a long conversation mid-turn it restates the running
+ * request as a user row with this header (agent/context_compressor.py). It is
+ * not a new message from you and not a new turn.
+ */
+const RESTATED_HEADER = '[STILL IN PROGRESS'
+
+/** The request without Hermes's compaction header; `restated` when it had one. */
+export function stripRestated(text: string): { text: string; restated: boolean } {
+  const t = text.trimStart()
+  if (!t.startsWith(RESTATED_HEADER)) return { text, restated: false }
+  const end = t.indexOf(']')
+  return { text: end >= 0 ? t.slice(end + 1).trim() : t, restated: true }
+}
+
 export function fromHistory(messages: HistoryMessage[]): Item[] {
   const items: Item[] = []
   messages.forEach((m, index) => {
     const key = m.row_id != null ? `r${m.row_id}` : `h${index}`
+    if (m.role === 'user' && stripRestated(textOf(m)).restated) {
+      items.push({ kind: 'notice', id: key, text: '↻ Hermes compacted older messages to make room and carried on with your request', level: 'info', compacted: true })
+      return
+    }
     if (m.role === 'user') {
       const { text: userText, files } = splitFileRefs(textOf(m))
       items.push({

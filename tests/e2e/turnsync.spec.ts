@@ -135,3 +135,26 @@ test('a correction sent mid-turn does not make the turn appear twice', async ({ 
   await expect(page.getByText('run it now')).toHaveCount(1)
   await expect(page.getByText('Fair hit on "clean"')).toHaveCount(1)
 })
+
+test('Hermes compacting mid-turn does not make the turn appear twice', async ({ page, request }) => {
+  test.setTimeout(60_000)
+  await login(page)
+  await openChat(page, 'Welcome to the mock')
+  const id = encodeURIComponent(await storedIdOf(page))
+  await request.post(`/__mock/research?session=${id}&pause=12&prompt=${encodeURIComponent('Last night ran under you. Reevaluate')}`)
+  await expect(page.getByText('Fair hit on "clean"')).toBeVisible()
+  await request.post(`/__mock/compact?session=${id}`)
+  // Re-reads during the long silent tool (full, then light).
+  await page.evaluate(() => (window as unknown as { __talariaApp: { join(q: boolean, o?: object): Promise<void> } }).__talariaApp.join(true, { full: true }))
+  for (let i = 0; i < 2; i++) {
+    await page.evaluate(() => (window as unknown as { __talariaApp: { join(q: boolean): Promise<void> } }).__talariaApp.join(true))
+    await page.waitForTimeout(300)
+  }
+  await expect(page.getByText('Last night ran under you. Reevaluate', { exact: true })).toHaveCount(1)
+  await expect(page.getByText('Fair hit on "clean"')).toHaveCount(1)
+  await expect(page.getByText(/STILL IN PROGRESS/)).toHaveCount(0)
+  await expect(page.getByTestId('compacted-note')).toHaveCount(1)
+  await expect(page.getByText('Final answer: the ceiling issue was real')).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByText('Last night ran under you. Reevaluate', { exact: true })).toHaveCount(1)
+  await expect(page.getByText('Fair hit on "clean"')).toHaveCount(1)
+})
