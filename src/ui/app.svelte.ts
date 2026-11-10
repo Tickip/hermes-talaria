@@ -895,7 +895,8 @@ export class AppState {
     if (running) {
       // A turn started on another device: show its prompt (Hermes sends no user text with message.start).
       const user = res.inflight?.user?.trim()
-      const lastUser = [...t.items].reverse().find((i) => i.kind === 'user')
+      // The turn's own prompt, not a correction sent during it (corrections belong to the running turn).
+      const lastUser = t.items[lastUserIndex(t.items)]
       if (user && (!lastUser || lastUser.kind !== 'user' || lastUser.text.trim() !== user)) {
         // Put the prompt where that turn began, ahead of anything it already streamed.
         const at = chat.remoteTurnAt ?? t.items.length

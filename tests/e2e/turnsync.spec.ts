@@ -110,3 +110,28 @@ test('going back to the list and into the same chat refreshes it', async ({ page
   await openChat(page, 'Welcome to the mock')
   await expect(page.getByText('GHOST DUPLICATE')).toHaveCount(0)
 })
+
+test('a correction sent mid-turn does not make the turn appear twice', async ({ page, request }) => {
+  test.setTimeout(60_000)
+  await login(page)
+  await openChat(page, 'Welcome to the mock')
+  const id = encodeURIComponent(await storedIdOf(page))
+  // A long turn started on the desktop.
+  await request.post(`/__mock/research?session=${id}&pause=10&prompt=${encodeURIComponent('run it now')}`)
+  await expect(page.getByText('Fair hit on "clean"')).toBeVisible()
+  await expect(page.getByText('run it now')).toHaveCount(1)
+  // A correction from the phone while it runs.
+  await page.fill('textarea[aria-label=Message]', 'what are you waiting for?')
+  await page.getByRole('button', { name: 'Steer' }).click()
+  await expect(page.getByText('↪ correction')).toBeVisible()
+  // The background checks that run during a long silent tool.
+  for (let i = 0; i < 2; i++) {
+    await page.evaluate(() => (window as unknown as { __talariaApp: { join(q: boolean): Promise<void> } }).__talariaApp.join(true))
+    await page.waitForTimeout(300)
+  }
+  await expect(page.getByText('run it now')).toHaveCount(1)
+  await expect(page.getByText('Fair hit on "clean"')).toHaveCount(1)
+  await expect(page.getByText('Final answer: the ceiling issue was real')).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByText('run it now')).toHaveCount(1)
+  await expect(page.getByText('Fair hit on "clean"')).toHaveCount(1)
+})

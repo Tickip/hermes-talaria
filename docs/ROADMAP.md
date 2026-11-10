@@ -46,6 +46,7 @@ Status: ☐ planned · ◐ in progress · ☑ done
 
 | Version | Change |
 |---|---|
+| 0.9.1 | A correction sent during a long turn no longer makes the turn's prompt and text appear a second time |
 | 0.9.0 | Background processes: see, follow output and stop, per chat and across all chats |
 | 0.8.0 | Usage: per-chat tokens, context fill and speed; tokens per day and per model |
 | 0.7.1 | Chats Hermes closed in the background and reopened (idle timeout, desktop) keep updating; sending in them works; **Reload chat** in the ⋮ menu (or tap the open chat in the sidebar) |
