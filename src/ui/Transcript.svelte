@@ -23,6 +23,7 @@
     pinRequest,
     queued = [],
     focus = null,
+    onqueuedtap,
   }: {
     items: Item[]
     loading: boolean
@@ -32,6 +33,8 @@
     queued?: string[]
     /** Search: the row to reveal and highlight (seq changes on every request). */
     focus?: { id: string; seq: number } | null
+    /** Tapping a queued message (to send it now). */
+    onqueuedtap?: () => void
   } = $props()
 
   const PAGE = 60
@@ -183,10 +186,10 @@
       </div>
     {/if}
     {#each queued as q, i (i)}
-      <div class="queued" data-testid="queued-msg">
-        <div class="qlabel">⏭ Queued — runs after this turn</div>
+      <button class="queued" data-testid="queued-msg" onclick={() => onqueuedtap?.()}>
+        <div class="qlabel">⏭ Queued — runs after this turn · tap to send now</div>
         <div class="qtext">{q}</div>
-      </div>
+      </button>
     {/each}
   </div>
 </div>
@@ -202,7 +205,7 @@
   .content { padding: 12px 12px 48px; display: flex; flex-direction: column; gap: 12px; max-width: 860px; margin: 0 auto; }
   .row { display: flex; flex-direction: column; gap: 12px; border-radius: 12px; transition: background-color .3s; }
   .row.hit { background: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 16%, transparent); }
-  .queued { align-self: flex-end; max-width: 88%; border: 1px dashed var(--border); border-radius: var(--radius) var(--radius) 4px var(--radius); padding: 8px 12px; opacity: .85; overflow-anchor: none; }
+  .queued { align-self: flex-end; max-width: 88%; text-align: left; background: transparent; color: var(--text); font: inherit; border: 1px dashed var(--border); border-radius: var(--radius) var(--radius) 4px var(--radius); padding: 8px 12px; opacity: .85; overflow-anchor: none; }
   .qlabel { font-size: 12px; color: var(--text-dim); margin-bottom: 2px; }
   .qtext { white-space: pre-wrap; overflow-wrap: anywhere; }
   .older { text-align: center; color: var(--text-faint); font-size: 13px; padding: 8px; overflow-anchor: none; }

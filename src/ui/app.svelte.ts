@@ -1442,6 +1442,31 @@ export class AppState {
     this.scheduleSessionsRefresh()
   }
 
+  /**
+   * Send what is queued right away. Hermes cannot take one message back out of
+   * its queue for a dashboard chat; Stop empties the whole queue, so: stop the
+   * running turn, wait for it to end, then send the queued text as a new message
+   * (no copy is left to run again later).
+   */
+  async sendQueuedNow() {
+    const chat = this.chat
+    if (!chat?.liveId || !chat.queued.length) return
+    const text = chat.queued.join('\n\n')
+    await this.gw.request('session.interrupt', { session_id: chat.liveId })
+    chat.queued = []
+    const until = Date.now() + 15_000
+    let lastCheck = Date.now()
+    while (chat.transcript.running && Date.now() < until && this.chat === chat) {
+      await new Promise((r) => setTimeout(r, 300))
+      if (Date.now() - lastCheck > 2500) {
+        lastCheck = Date.now()
+        void this.join(true)
+      }
+    }
+    if (this.chat !== chat) return
+    await this.send(text, [])
+  }
+
   async interrupt() {
     const sid = this.chat?.liveId
     if (!sid) return

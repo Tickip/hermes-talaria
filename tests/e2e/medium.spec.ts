@@ -107,3 +107,26 @@ test('pin a chat to the top of the list', async ({ page, request }) => {
   await page.getByTestId('pin-toggle').click()
   await expect(page.getByTestId('session-row').first()).toContainText('Newest')
 })
+
+test('tap a queued message to stop the turn and send it now (it does not run twice)', async ({ page, request }) => {
+  test.setTimeout(90_000)
+  await login(page)
+  await openChat(page, 'Welcome to the mock')
+  await send(page, 'long answer please')
+  await expect(page.locator('.working')).toBeVisible()
+  await page.fill('textarea[aria-label=Message]', 'look at the nameless cards')
+  await page.getByTestId('busy-mode').getByRole('button', { name: /Send after/ }).click()
+  await page.getByRole('button', { name: 'Send after', exact: true }).click()
+  await expect(page.getByTestId('queued-msg')).toContainText('look at the nameless cards')
+
+  await page.getByTestId('queued-msg').click()
+  await expect(page.getByTestId('queued-sheet')).toContainText('stops what it is doing')
+  await page.getByTestId('send-queued-now').click()
+  await expect(page.getByText('You said: "look at the nameless cards"')).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByTestId('queued-msg')).toHaveCount(0)
+  // The long answer was cut short, and the message ran once only.
+  await page.waitForTimeout(3000)
+  await expect(page.getByText('You said: "look at the nameless cards"')).toHaveCount(1)
+  const state = await (await request.get('/__mock/state')).json()
+  expect(JSON.stringify(state)).not.toContain('Paragraph 40.')
+})

@@ -14,7 +14,20 @@
 
   let { chat }: { chat: ChatState } = $props()
   let menuOpen = $state(false)
-  let sheet = $state<'model' | 'actions' | 'approvals' | 'usage' | 'processes' | null>(null)
+  let sheet = $state<'model' | 'actions' | 'approvals' | 'usage' | 'processes' | 'queued' | null>(null)
+  let sendingNow = $state(false)
+  async function sendNow() {
+    sendingNow = true
+    try {
+      await app.sendQueuedNow()
+      sheet = null
+      pinRequest++
+    } catch (e) {
+      app.flash((e as Error).message || 'Could not send it')
+    } finally {
+      sendingNow = false
+    }
+  }
 
   // ── search inside this chat ──
   let searching = $state(false)
@@ -111,6 +124,20 @@
   <Sheet title="Model & reasoning" onclose={() => (sheet = null)}>
     <ModelPicker onclose={() => (sheet = null)} />
   </Sheet>
+{:else if sheet === 'queued'}
+  <Sheet title="Send it now?" onclose={() => (sheet = null)}>
+    <div class="qsheet" data-testid="queued-sheet">
+      <p>
+        Hermes can't take a single message back out of its queue, so sending now <b>stops what it is doing</b> and then
+        sends {chat.queued.length > 1 ? `your ${chat.queued.length} queued messages together` : 'your message'} straight away.
+        Work already done stays in the chat.
+      </p>
+      <button class="btn primary" disabled={sendingNow} onclick={sendNow} data-testid="send-queued-now">
+        {sendingNow ? 'Stopping and sending…' : 'Stop and send now'}
+      </button>
+      <button class="btn" disabled={sendingNow} onclick={() => (sheet = null)}>Keep it queued</button>
+    </div>
+  </Sheet>
 {:else if sheet === 'processes'}
   <Sheet title="Background processes" onclose={() => (sheet = null)}>
     <ChatProcessesView />
@@ -167,6 +194,7 @@
     {pinRequest}
     queued={chat.queued}
     {focus}
+    onqueuedtap={() => (sheet = 'queued')}
   />
 </div>
 
@@ -192,6 +220,9 @@
   .menu input { width: 20px; height: 20px; }
   .menu-item { text-align: left; border: 0; background: transparent; min-height: 40px; padding: 0; font-size: 15px; color: var(--text); overflow-wrap: anywhere; }
   .warn { color: var(--warn); }
+  .qsheet { padding: 4px 16px 16px; display: flex; flex-direction: column; gap: 10px; }
+  .qsheet p { margin: 0; color: var(--text-dim); font-size: 14px; line-height: 1.45; }
+  .qsheet b { color: var(--text); }
   .procs-chip { border: 1px solid color-mix(in srgb, var(--ok) 45%, var(--border)); background: color-mix(in srgb, var(--ok) 12%, transparent); color: var(--text); border-radius: 999px; padding: 4px 10px; min-height: 32px; font-size: 13px; white-space: nowrap; }
   .searchbar { display: flex; align-items: center; gap: 2px; padding: 6px 4px 6px 12px; border-bottom: 1px solid var(--border); }
   .searchbar input { flex: 1; min-width: 0; background: var(--bg-raised); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; font-size: 16px; }

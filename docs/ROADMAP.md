@@ -46,6 +46,7 @@ Status: ☐ planned · ◐ in progress · ☑ done
 
 | Version | Change |
 |---|---|
+| 0.11.0 | Tap a queued message to stop the current turn and send it now |
 | 0.10.1 | Approval/question cards answered on another device (or whose turn ended) disappear on the phone |
 | 0.10.0 | Scheduled jobs: see, run now, stop, pause and resume Hermes's scheduled jobs |
 | 0.9.1 | A correction sent during a long turn no longer makes the turn's prompt and text appear a second time |

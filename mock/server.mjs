@@ -210,6 +210,7 @@ function snapshot(s, omit = false) {
 // ── scripted agent ──────────────────────────────────────────────────────
 async function stream(s, text, { chunk = 6, interval = 25 } = {}) {
   for (let i = 0; i < text.length; i += chunk) {
+    if (s.interrupted) return // Stop: the turn ends where it is
     const piece = text.slice(i, i + chunk)
     s.inflight += piece
     emit(s, 'message.delta', { text: piece })
@@ -262,6 +263,16 @@ async function runTurn(s, rawText, { streamOpts } = {}) {
   }
   s.pendingImages = []
   await stream(s, reply, streamOpts)
+  if (s.interrupted) {
+    // Like Hermes: what streamed so far is kept, the turn ends, the queue was emptied.
+    s.interrupted = false
+    if (s.inflight) addMessage(s, { role: 'assistant', text: s.inflight })
+    s.running = false
+    s.status = 'idle'
+    s.inflight = ''
+    emit(s, 'message.complete', { text: '', status: 'interrupted' })
+    return
+  }
   while (s.steers.length) {
     const extra = `\n\n↪ Noted your correction: "${s.steers.shift()}".`
     await stream(s, extra, streamOpts)
@@ -495,6 +506,10 @@ const methods = {
   },
   'session.interrupt': (ws, p) => {
     const s = state.live.get(p.session_id)
+    if (s) {
+      s.queue = [] // Stop empties the queue (Hermes: queued_prompt = None)
+      if (s.running) s.interrupted = true
+    }
     if (s) for (const [id, req] of [...s.open.entries()]) {
       settle(s, id, { choice: 'deny' })
       emit(s, 'request.cancel', { id, method: req.method, reason: 'interrupted' }) // Hermes announces these
