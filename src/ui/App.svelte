@@ -8,6 +8,7 @@
   import Usage from './Usage.svelte'
   import Processes from './Processes.svelte'
   import Jobs from './Jobs.svelte'
+  import ShareSheet from './ShareSheet.svelte'
 
   onMount(() => {
     void app.init()
@@ -63,6 +64,10 @@
   {:else}
     <SessionList />
   {/if}
+{/if}
+
+{#if app.auth === 'signed-in' && app.pendingShare}
+  <ShareSheet share={app.pendingShare} />
 {/if}
 
 {#if app.toast}

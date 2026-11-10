@@ -69,7 +69,7 @@
     <div class="row" data-testid="session-row">
     <a class="row-link" href={`#/s/${encodeURIComponent(row.id)}`}>
       <div class="row-main">
-        <div class="row-title">{#if row.pinned}<span class="pin" aria-label="Pinned">📌</span>{/if}{row.title || row.preview || 'Untitled chat'}</div>
+        <div class="row-title" class:unread={row.unread}>{#if row.unread}<span class="dot" aria-label="Unread" data-testid="unread-dot"></span>{/if}{#if row.pinned}<span class="pin" aria-label="Pinned">📌</span>{/if}{row.title || row.preview || 'Untitled chat'}</div>
         {#if row.title && row.preview}<div class="row-preview">{row.preview}</div>{/if}
       </div>
       <div class="row-side">
@@ -121,6 +121,8 @@
   .row-side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
   .more { border: 0; background: transparent; color: var(--text-faint); font-size: 20px; min-width: 40px; min-height: 44px; }
   .pin { font-size: 12px; margin-right: 4px; }
+  .row-title.unread { font-weight: 700; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); margin-right: 7px; vertical-align: 1px; }
   .time { font-size: 12px; color: var(--text-faint); white-space: nowrap; }
   .fab { position: fixed; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); border-radius: 999px; padding: 12px 20px; box-shadow: 0 6px 20px rgba(0,0,0,.35); }
 </style>

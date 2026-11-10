@@ -8,13 +8,15 @@ data class LiveChat(
     val title: String,
     /** -1 when Hermes does not report it. */
     val messageCount: Int = -1,
+    /** Hermes's live id for the running chat (what its RPCs take). */
+    val liveId: String = "",
 )
 
 sealed class Alert {
     abstract val key: String
 
     /** Hermes is waiting on an approval, a question or a password. */
-    data class NeedsYou(override val key: String, val title: String) : Alert()
+    data class NeedsYou(override val key: String, val title: String, val liveId: String = "") : Alert()
 
     /** A turn finished. */
     data class Finished(override val key: String, val title: String) : Alert()
@@ -43,7 +45,7 @@ class Transitions {
             val prev = last[c.key]
             val was = prev?.status
             when {
-                c.status == WAITING && was != WAITING -> out += Alert.NeedsYou(c.key, c.title)
+                c.status == WAITING && was != WAITING -> out += Alert.NeedsYou(c.key, c.title, c.liveId)
                 was == WAITING && c.status != WAITING -> out += Alert.Answered(c.key)
             }
             if (primed && prev != null && c.status == IDLE) {

@@ -97,6 +97,7 @@ class MainActivity : Activity() {
             loadStart(server)
         }
         setUpNotifications()
+        handleShare(intent)
     }
 
     // ── notifications ──────────────────────────────────────────────────
@@ -140,6 +141,7 @@ class MainActivity : Activity() {
                 setUpNotifications()
             }
             ACTION_OPEN_CHAT -> intent.getStringExtra(EXTRA_CHAT)?.let { openChat(it) }
+            Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE -> handleShare(intent)
         }
     }
 
@@ -238,7 +240,7 @@ class MainActivity : Activity() {
             builtInZoomControls = false
             allowFileAccess = false
             allowContentAccess = true
-            userAgentString = "$userAgentString TalariaShell/0.2.0"
+            userAgentString = "$userAgentString TalariaShell/0.3.0"
         }
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
@@ -462,6 +464,42 @@ class MainActivity : Activity() {
         fun chatOpened(key: String) {
             runOnUiThread { WatchService.clearFor(this@MainActivity, key) }
         }
+
+        /** Talaria takes what was shared to it ("" when nothing is waiting). */
+        @JavascriptInterface
+        fun takeShare(): String {
+            val s = pendingShare ?: return ""
+            pendingShare = null
+            return s
+        }
+    }
+
+    // ── share to Talaria ───────────────────────────────────────────────
+
+    @Volatile
+    private var pendingShare: String? = null
+
+    private fun handleShare(intent: Intent?) {
+        if (!ShareReader.isShare(intent)) return
+        val server = prefs.serverUrl
+        if (server == null || !server.contains("/dashboard-plugins/talaria/")) {
+            Toast.makeText(this, "Sharing works when the app opens Talaria (not the Hermes Webapp).", Toast.LENGTH_LONG).show()
+            return
+        }
+        Toast.makeText(this, "Preparing what you shared…", Toast.LENGTH_SHORT).show()
+        val shared = intent!!
+        Thread {
+            val json = runCatching { ShareReader.read(this, shared).toString() }.getOrNull()
+            runOnUiThread {
+                if (json == null) {
+                    Toast.makeText(this, "Could not read what was shared", Toast.LENGTH_LONG).show()
+                    return@runOnUiThread
+                }
+                pendingShare = json
+                // Talaria listens for this and pulls the share; a page still loading pulls it on start.
+                web.evaluateJavascript("window.dispatchEvent(new Event('talaria-share'))", null)
+            }
+        }.start()
     }
 
     inner class DownloadBridge {

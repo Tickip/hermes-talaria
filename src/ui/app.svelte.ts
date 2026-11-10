@@ -11,6 +11,7 @@ import {
   renameSession,
   pinSession,
   listStoredSessions,
+  setSessionUnread,
   deleteSession,
   type AuthProvider,
 } from '../core/api'
@@ -43,6 +44,8 @@ export interface SessionRow {
   messageCount: number
   source: string
   pinned: boolean
+  /** New activity since it was last read (Hermes's own flag, the same on every device). */
+  unread: boolean
 }
 
 /** What `session.usage` reports: counts from the model server's own replies. */
@@ -83,6 +86,14 @@ export interface ChatProcesses {
   storedId: string
   title: string
   processes: BgProcess[]
+}
+
+/** Something shared to Talaria from another Android app. */
+export interface SharePayload {
+  text: string
+  files: { name: string; mime: string; base64: string }[]
+  /** Too large or unreadable, left out. */
+  skipped: string[]
 }
 
 export interface LiveSession {
@@ -280,6 +291,7 @@ export class AppState {
       else this.hiddenAt = Date.now()
     })
     addEventListener('online', () => this.onForeground())
+    addEventListener('talaria-share', () => this.pullShare())
   }
 
   // ── auth ────────────────────────────────────────────────────────────
@@ -321,6 +333,7 @@ export class AppState {
   private signedIn() {
     this.auth = 'signed-in'
     this.gw.start()
+    this.pullShare()
     if (!this.activeTimer) {
       this.activeTimer = setInterval(() => {
         if (document.visibilityState === 'visible' && this.conn === 'open') {
@@ -369,6 +382,7 @@ export class AppState {
     }
     void this.refreshActive()
     void this.refreshSessions()
+    if (this.route.view === 'chat') this.markRead(this.chat?.storedId)
     if (this.chat && (this.chat.liveId || this.chat.storedId)) {
       // Away for a while: messages may have been missed, so re-read the chat (in the
       // background — what is on screen stays). A quick glance away only checks for asks.
@@ -384,7 +398,10 @@ export class AppState {
   private onRoute() {
     const route = parseRoute(location.hash)
     const cameFromList = this.route.view === 'list'
+    const left = this.route.view === 'chat' ? this.route.storedId : null
     this.route = route
+    if (left && !(route.view === 'chat' && route.storedId === left)) this.markRead(left)
+    if (route.view === 'chat') this.markRead(route.storedId)
     this.drawerOpen = false
     if (route.view === 'chat' && route.storedId) {
       // Android app: the chat is on screen, so its notification is no longer news.
@@ -485,6 +502,53 @@ export class AppState {
     const res = await this.gw.request<{ killed?: number }>('process.stop', {}, 30_000)
     void this.refreshChatProcs()
     return res.killed ?? 0
+  }
+
+  // ── share to Talaria (Android app) ─────────────────────────────────
+
+  /** Waiting for the user to pick a chat. */
+  pendingShare = $state<SharePayload | null>(null)
+  /** Picked: the composer of the chosen chat takes this text and these files. */
+  shareDraft = $state<{ key: string; text: string; files: File[] } | null>(null)
+
+  /** Take what the Android app received (it holds it until the page asks). */
+  pullShare() {
+    if (this.auth !== 'signed-in') return
+    let raw = ''
+    try {
+      raw = (globalThis as { TalariaNotify?: { takeShare?: () => string } }).TalariaNotify?.takeShare?.() ?? ''
+    } catch {
+      return
+    }
+    if (!raw) return
+    try {
+      const p = JSON.parse(raw) as Partial<SharePayload>
+      const share: SharePayload = { text: String(p.text ?? ''), files: Array.isArray(p.files) ? p.files : [], skipped: Array.isArray(p.skipped) ? p.skipped : [] }
+      if (!share.text && !share.files.length) {
+        if (share.skipped.length) this.flash(`Too large to share: ${share.skipped.join(', ')}`)
+        return
+      }
+      this.pendingShare = share
+    } catch {
+      this.flash('Could not read what was shared')
+    }
+  }
+
+  /** Put the share into a chat's message box (null = a new chat). Nothing is sent until you press Send. */
+  shareInto(storedId: string | null) {
+    const share = this.pendingShare
+    if (!share) return
+    this.pendingShare = null
+    const files = share.files.map((f) => {
+      const bin = atob(f.base64)
+      const bytes = new Uint8Array(bin.length)
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+      return new File([bytes], f.name, { type: f.mime })
+    })
+    // Keyed like the composer's drafts, so only the chosen chat's box takes it.
+    this.shareDraft = { key: storedId ?? `new:${this.profile ?? ''}`, text: share.text, files }
+    if (share.skipped.length) this.flash(`Left out (over 25 MB): ${share.skipped.join(', ')}`)
+    this.navigate(storedId ? `#/s/${encodeURIComponent(storedId)}` : '#/new')
   }
 
   /** Token use of the open chat so far (live sessions only). */
@@ -595,6 +659,7 @@ export class AppState {
         messageCount: Number(r.message_count || 0),
         source: String(r.source || ''),
         pinned: r.pinned === true,
+        unread: r.unread === true && !this.readGuard(String(r.id), Number(r.last_active || r.started_at || 0)),
       }))
       this.sessionsError = ''
     } catch (e) {
@@ -686,6 +751,27 @@ export class AppState {
   liveFor(storedId: string | null | undefined): LiveSession | undefined {
     if (!storedId) return undefined
     return this.live[storedId] ?? Object.values(this.live).find((l) => l.id === storedId)
+  }
+
+  // ── unread ─────────────────────────────────────────────────────────
+
+  /** Chats this device just marked read: a list page already in flight must not repaint the dot. */
+  private readAt = new Map<string, number>()
+  /** True when "unread" is only a stale page: no activity since this device marked the chat read. */
+  private readGuard(id: string, lastActiveSec: number) {
+    const at = this.readAt.get(id) ?? 0
+    return Date.now() - at < 10_000 && lastActiveSec * 1000 <= at
+  }
+
+  /** Mark a chat read in Hermes (clears its dot here and on the desktop). Throttled per chat. */
+  markRead(storedId: string | null | undefined) {
+    if (!storedId || this.conn !== 'open') return
+    const last = this.readAt.get(storedId) ?? 0
+    const row = this.sessions.find((s) => s.id === storedId)
+    if (row?.unread) row.unread = false
+    else if (Date.now() - last < 5_000) return
+    this.readAt.set(storedId, Date.now())
+    setSessionUnread(storedId, false, this.profile).catch(() => this.readAt.delete(storedId))
   }
 
   /** The chat list as shown: pinned first, then chats waiting on you, then most recent. */
@@ -1033,6 +1119,16 @@ export class AppState {
     if (ev.type === 'message.complete' && ev.session_id) {
       const sid = ev.session_id
       this.dropPrompts((p) => p.sessionId !== sid)
+      // Watched it finish: read. (Delayed so Hermes has saved the reply first.)
+      const c = this.chat
+      if (c?.liveId === sid && this.route.view === 'chat' && document.visibilityState === 'visible') {
+        setTimeout(() => {
+          if (this.chat === c && this.route.view === 'chat' && document.visibilityState === 'visible') {
+            this.readAt.delete(c.storedId ?? '')
+            this.markRead(c.storedId)
+          }
+        }, 2500)
+      }
     } else if (ev.session_id && AGENT_PROGRESS.has(ev.type)) this.settlePromptsSoon(ev.session_id)
     const chat = this.chat
     if (chat && ev.session_id && ev.session_id === chat.liveId) {

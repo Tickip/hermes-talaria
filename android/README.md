@@ -25,6 +25,10 @@ Long-press the app icon for **Server settings** and **Reload**.
 - Picture uploads through the system picker
 - Downloads (including ones the page generates) saved to Downloads
 - Links to other sites open in your normal browser
+- **Share to Talaria**: share text, a link, pictures or files from any app, pick
+  the chat (or a new one), and it lands in that chat's message box. Nothing is
+  sent until you press Send. Up to 25 MB per file, 40 MB per share. Needs the
+  app to be pointed at Talaria (not the Hermes Webapp).
 - Microphone permission for pages that ask for it
 - **Notifications** when Hermes needs you (approval, question, password) or a
   reply finishes, even with the app closed (see below)
@@ -37,8 +41,11 @@ network (your WireGuard tunnel when you are out); nothing goes through Google
 or any other service, and nothing needs installing on the server.
 
 - **Hermes needs you** · *chat name*: an approval, question or password prompt
-  is waiting. Tapping it opens that chat in Talaria. It disappears by itself once
-  the prompt is answered anywhere (phone or desktop).
+  is waiting. A moment later the notification shows a short read-only summary
+  (for example "Approve: stop/restart system service · sudo systemctl restart
+  auditor-console"). There are deliberately no Approve/Deny buttons: tap it and
+  read the full request in Talaria before answering. It disappears by itself
+  once the prompt is answered anywhere (phone or desktop).
 - **Hermes finished** · *chat name*: a reply is ready (can be turned off).
 - Nothing is shown while the app is on screen: you can already see it.
 

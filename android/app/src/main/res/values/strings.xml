@@ -20,4 +20,5 @@
     <string name="notify_battery_done">Allowed to run in the background ✓</string>
     <string name="notify_denied">Android notifications are off for Talaria. Turn them on in the app\'s system settings.</string>
     <string name="dashboard_label">Hermes dashboard address for notifications (blank = work it out)</string>
+    <string name="share_label">Talaria</string>
 </resources>

@@ -291,6 +291,11 @@ export async function pinSession(id: string, pinned: boolean, profile: string | 
   await patchSession(id, { pinned }, profile, pinned ? 'Pinning chat' : 'Unpinning chat')
 }
 
+/** Hermes's read-state watermark (shared with the desktop app): read = no dot until new activity. */
+export async function setSessionUnread(id: string, unread: boolean, profile: string | null): Promise<void> {
+  await patchSession(id, { unread }, profile, unread ? 'Marking unread' : 'Marking read')
+}
+
 export interface StoredSessionRow {
   id: string
   title?: string | null
@@ -300,6 +305,7 @@ export interface StoredSessionRow {
   message_count?: number | null
   source?: string | null
   pinned?: boolean
+  unread?: boolean
 }
 
 /** The dashboard's session list (includes pinned state), newest activity first. */

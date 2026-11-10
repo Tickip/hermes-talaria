@@ -118,6 +118,20 @@
   const steering = $derived(busyText && files.length === 0 && app.settings.busyMode === 'steer')
   const queueing = $derived(busyText && (files.length > 0 || app.settings.busyMode === 'queue'))
 
+  // Shared from another app: into this chat's box (sent only when you press Send).
+  $effect(() => {
+    const d = app.shareDraft
+    if (!d || d.key !== draftKey) return
+    app.shareDraft = null
+    text = text.trim() ? `${text.trimEnd()}\n\n${d.text}` : d.text
+    saveDraft()
+    void addFiles(d.files)
+    queueMicrotask(() => {
+      autosize()
+      ta?.focus()
+    })
+  })
+
   // A command (e.g. /undo) can ask to put text into the box.
   $effect(() => {
     const p = app.prefill

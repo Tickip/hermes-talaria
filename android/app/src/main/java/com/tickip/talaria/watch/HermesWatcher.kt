@@ -175,8 +175,33 @@ class HermesWatcher(
         pollTask?.cancel(false); pollTask = null
         soonTask?.cancel(false); soonTask = null
         pendingId = null
+        for (cb in askCallbacks.values.toList()) cb(null)
+        askCallbacks.clear()
         ws?.cancel()
         ws = null
+    }
+
+    // ── what a waiting chat asks (read-only) ───────────────────────────
+
+    private val askCallbacks = HashMap<String, (JSONObject?) -> Unit>()
+
+    /**
+     * The oldest open request of a running chat ({id, method, params}), or null.
+     * `session.events.since` only reads: it does not join the chat, so Hermes
+     * never routes the question here.
+     */
+    fun openRequest(liveId: String, callback: (JSONObject?) -> Unit) {
+        if (exec.isShutdown || liveId.isBlank()) return callback(null)
+        exec.execute {
+            val socket = ws
+            if (socket == null || state != State.WATCHING) return@execute callback(null)
+            val id = "a${nextId++}"
+            askCallbacks[id] = callback
+            val params = JSONObject().put("session_id", liveId).put("last_seen", Int.MAX_VALUE)
+            val frame = JSONObject().put("jsonrpc", "2.0").put("id", id).put("method", "session.events.since").put("params", params)
+            if (!socket.send(frame.toString() + "\n")) askCallbacks.remove(id)?.invoke(null)
+            exec.schedule({ askCallbacks.remove(id)?.invoke(null) }, 10, TimeUnit.SECONDS)
+        }
     }
 
     // ── polling ────────────────────────────────────────────────────────
@@ -219,6 +244,10 @@ class HermesWatcher(
                         pollSoon()
                     }
                 }
+                msg.has("id") && askCallbacks.containsKey(msg.optString("id")) -> {
+                    val cb = askCallbacks.remove(msg.optString("id"))
+                    cb?.invoke(msg.optJSONObject("result")?.optJSONArray("open_requests")?.optJSONObject(0))
+                }
                 msg.has("id") && msg.optString("id") == pendingId -> {
                     pendingId = null
                     val sessions = msg.optJSONObject("result")?.optJSONArray("sessions") ?: continue
@@ -244,6 +273,7 @@ class HermesWatcher(
                 status = r.optString("status").ifBlank { "idle" },
                 title = if (r.isNull("title")) "" else r.optString("title"),
                 messageCount = if (r.has("message_count")) r.optInt("message_count", -1) else -1,
+                liveId = r.optString("id"),
             )
         }
     }

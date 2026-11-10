@@ -90,7 +90,16 @@ class HermesWatcherTest {
 
             post("__mock/ask?session=$stored&kind=approval").close()
             waitFor("needs you") { rec.alerts.any { it is Alert.NeedsYou } }
-            assertEquals(Alert.NeedsYou(stored, "Backups"), rec.alerts.first { it is Alert.NeedsYou })
+            val needs = rec.alerts.first { it is Alert.NeedsYou } as Alert.NeedsYou
+            assertEquals(stored, needs.key)
+            assertEquals("Backups", needs.title)
+            // What it asks, read without joining the chat.
+            var asked: org.json.JSONObject? = null
+            var done = false
+            w.openRequest(needs.liveId) { asked = it; done = true }
+            waitFor("open request") { done }
+            assertEquals("Approve: Reboot the server", AskPreview.describe(asked)!!.heading)
+            assertEquals("shutdown -r now", AskPreview.describe(asked)!!.detail)
 
             post("__mock/stream?session=$stored&paragraphs=3&interval=20").close()
             waitFor("finished") { rec.alerts.any { it is Alert.Finished } }

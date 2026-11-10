@@ -20,6 +20,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.webkit.CookieManager
 import com.tickip.talaria.watch.Alert
+import com.tickip.talaria.watch.AskPreview
 import com.tickip.talaria.watch.HermesWatcher
 import com.tickip.talaria.watch.LiveChat
 import com.tickip.talaria.watch.Transitions
@@ -173,8 +174,17 @@ class WatchService : Service(), HermesWatcher.Listener {
         for (a in alerts) {
             val id = notificationId(a.key)
             when (a) {
-                is Alert.Answered -> nm.cancel(id)
-                is Alert.NeedsYou -> if (!MainActivity.visible) post(id, CH_NEEDS_YOU, a.key, "Hermes needs you", titleOf(a.title), "Waiting for your answer: an approval, a question or a password.")
+                is Alert.Answered -> {
+                    waiting.remove(a.key)
+                    nm.cancel(id)
+                }
+                is Alert.NeedsYou -> {
+                    waiting.add(a.key)
+                    if (!MainActivity.visible) {
+                        post(id, CH_NEEDS_YOU, a.key, "Hermes needs you", titleOf(a.title), "Waiting for your answer: an approval, a question or a password.")
+                        addPreview(id, a)
+                    }
+                }
                 is Alert.Finished -> {
                     // Looking at the app already: the reply is on screen.
                     if (prefs.notifyFinished && !MainActivity.visible) post(id, CH_FINISHED, a.key, "Hermes finished", titleOf(a.title), "The reply is ready.")
@@ -185,7 +195,22 @@ class WatchService : Service(), HermesWatcher.Listener {
 
     private fun titleOf(t: String) = t.ifBlank { "Untitled chat" }
 
-    private fun post(id: Int, channel: String, key: String, heading: String, chat: String, body: String) {
+    /** Chats with a "needs you" notification up (so a late preview never revives an answered one). */
+    private val waiting = HashSet<String>()
+
+    /** Swap the generic text for a short read-only summary of what is asked (no buttons: answer in the app). */
+    private fun addPreview(id: Int, a: Alert.NeedsYou) {
+        watcher?.openRequest(a.liveId) { request ->
+            val preview = AskPreview.describe(request) ?: return@openRequest
+            main.post {
+                if (a.key !in waiting) return@post
+                val body = listOf(preview.detail, "Open Talaria to read it in full before answering.").filter { it.isNotBlank() }.joinToString("\n")
+                post(id, CH_NEEDS_YOU, a.key, preview.heading, titleOf(a.title), body, quiet = true)
+            }
+        }
+    }
+
+    private fun post(id: Int, channel: String, key: String, heading: String, chat: String, body: String, quiet: Boolean = false) {
         if (!canNotify(this)) return
         val n = builder(channel)
             .setSmallIcon(R.drawable.ic_notify)
@@ -193,6 +218,7 @@ class WatchService : Service(), HermesWatcher.Listener {
             .setContentText(body)
             .setStyle(Notification.BigTextStyle().bigText(body))
             .setAutoCancel(true)
+            .setOnlyAlertOnce(quiet)
             .setContentIntent(openChat(key, id))
             .setCategory(if (channel == CH_NEEDS_YOU) Notification.CATEGORY_REMINDER else Notification.CATEGORY_MESSAGE)
             .build()

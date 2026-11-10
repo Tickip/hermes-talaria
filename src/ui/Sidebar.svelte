@@ -37,7 +37,7 @@
           if (row.id === activeId) { e.preventDefault(); app.reloadChat(); app.toggleSidebar(app.wide ? true : false) }
         }}
       >
-        <span class="side-name">{#if row.pinned}<span class="pin">📌</span>{/if}{row.title || row.preview || 'Untitled chat'}</span>
+        <span class="side-name" class:unread={row.unread && row.id !== activeId}>{#if row.unread && row.id !== activeId}<span class="udot" aria-label="Unread" data-testid="unread-dot"></span>{/if}{#if row.pinned}<span class="pin">📌</span>{/if}{row.title || row.preview || 'Untitled chat'}</span>
         <span class="side-meta">
           {#if row.live?.status === 'waiting'}
             <span class="badge waiting">Needs you</span>
@@ -69,6 +69,8 @@
   .side-name { font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .side-meta { display: flex; align-items: center; gap: 6px; }
   .pin { font-size: 11px; margin-right: 4px; }
+  .side-name.unread { font-weight: 700; }
+  .udot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); margin-right: 6px; vertical-align: 1px; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
   .time { font-size: 12px; color: var(--text-faint); white-space: nowrap; }
 </style>

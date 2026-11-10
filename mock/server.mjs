@@ -348,6 +348,12 @@ const methods = {
   'agents.list': () => ({
     processes: [...state.procs.values()].map((x) => ({ session_id: x.id, command: x.command.slice(0, 80), status: x.status, uptime: Math.round((Date.now() - x.started) / 1000) })),
   }),
+  // Read-only: what a chat is waiting on, without joining it (Talaria's notification watcher).
+  'session.events.since': (ws, p) => {
+    const s = state.live.get(p.session_id)
+    if (!s) throw rpcError(4007, 'session not found')
+    return { events: [], latest_seq: 0, truncated: false, count: 0, epoch: 1, open_requests: [...s.open.values()].map((r) => ({ id: r.id, method: r.method, params: r.params })) }
+  },
   'session.active_list': () => ({
     sessions: [...state.live.values()].map((s) => ({ id: s.liveId, session_key: s.storedId, status: s.status, title: s.title, last_active: s.lastActive, message_count: s.messages.length, model: 'mock', preview: '', started_at: s.startedAt, current: false })),
   }),
@@ -861,6 +867,7 @@ const server = http.createServer(async (req, res) => {
     const page = all.slice(offset, offset + limit).map((s) => ({
       id: s.storedId, title: s.title || null, preview: s.messages.find((m) => m.role === 'user')?.text ?? '',
       started_at: s.startedAt, last_active: s.lastActive, message_count: s.messages.length, source: 'tui', pinned: s.pinned,
+      unread: s.lastRead != null && s.lastActive > s.lastRead,
     }))
     return json(res, 200, { sessions: page, total: all.length, limit, offset })
   }
@@ -875,6 +882,8 @@ const server = http.createServer(async (req, res) => {
       if (!body.request_id || body.expected_revision !== s.rev) return json(res, 409, { detail: 'revision_conflict' })
       if (body.title !== undefined && body.title !== null) s.title = String(body.title)
       if (typeof body.pinned === 'boolean') s.pinned = body.pinned
+      // Read-state watermark (Hermes: last_read_at; NULL = never tracked = read).
+      if (typeof body.unread === 'boolean') s.lastRead = body.unread ? 0 : now()
       s.rev += 1
       broadcast('sessions.changed', {})
       return json(res, 200, { ok: true, title: s.title })
