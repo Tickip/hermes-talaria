@@ -63,6 +63,28 @@ export interface ChatUsage {
   compressions?: number
 }
 
+/** A background process the agent started (dev server, long build…), as `process.list` reports it. */
+export interface BgProcess {
+  session_id: string
+  command: string
+  cwd?: string | null
+  pid?: number | null
+  status: string
+  uptime_seconds?: number | null
+  output_tail?: string | null
+  output_preview?: string
+  exit_code?: number | null
+  completion_reason?: string | null
+}
+
+/** Background processes of one running chat. */
+export interface ChatProcesses {
+  liveId: string
+  storedId: string
+  title: string
+  processes: BgProcess[]
+}
+
 export interface LiveSession {
   id: string
   sessionKey: string
@@ -86,6 +108,8 @@ export interface ChatState {
   remoteTurnAt: number | null
   /** The first load is taking a while (big chat). */
   slow: boolean
+  /** Background processes still running in this chat (0 when none or unknown). */
+  runningProcs: number
   /** A turn finished but its saved version hasn't been loaded yet (retried until it is). */
   needsSync: boolean
 }
@@ -182,10 +206,11 @@ function loadSettings(): Settings {
   return { ...DEFAULT_SETTINGS }
 }
 
-type Route = { view: 'list' } | { view: 'usage' } | { view: 'chat'; storedId: string | null }
+type Route = { view: 'list' } | { view: 'usage' } | { view: 'processes' } | { view: 'chat'; storedId: string | null }
 
 function parseRoute(hash: string): Route {
   if (hash === '#/usage') return { view: 'usage' }
+  if (hash === '#/processes') return { view: 'processes' }
   const m = hash.match(/^#\/s\/(.+)$/)
   if (m) return { view: 'chat', storedId: decodeURIComponent(m[1]) }
   if (hash === '#/new') return { view: 'chat', storedId: null }
@@ -294,7 +319,10 @@ export class AppState {
     this.gw.start()
     if (!this.activeTimer) {
       this.activeTimer = setInterval(() => {
-        if (document.visibilityState === 'visible' && this.conn === 'open') void this.refreshActive()
+        if (document.visibilityState === 'visible' && this.conn === 'open') {
+          void this.refreshActive()
+          void this.refreshChatProcs()
+        }
       }, 10_000)
     }
     if (!this.watchdogTimer) this.watchdogTimer = setInterval(() => this.watchdog(), 2_000)
@@ -371,6 +399,90 @@ export class AppState {
     }
   }
 
+  // ── background processes ───────────────────────────────────────────
+
+  /** False once Hermes says it has no process RPCs (older versions): the UI then hides them. */
+  processesSupported = $state(true)
+
+  private noteProcessError(e: unknown) {
+    const code = (e as { code?: number })?.code
+    if (code === -32601 || /unknown method|method not found/i.test((e as Error)?.message ?? '')) this.processesSupported = false
+  }
+
+  /** Background processes of a running chat (the open one by default). */
+  async chatProcesses(liveId = this.chat?.liveId): Promise<BgProcess[]> {
+    if (!liveId || this.conn !== 'open' || !this.processesSupported) return []
+    try {
+      const res = await this.gw.request<{ processes?: BgProcess[] }>('process.list', { session_id: liveId }, 15_000)
+      const list = res.processes ?? []
+      if (this.chat?.liveId === liveId) this.chat.runningProcs = list.filter((p) => p.status === 'running').length
+      return list
+    } catch (e) {
+      this.noteProcessError(e)
+      throw e
+    }
+  }
+
+  private procsInFlight = false
+  /** Keeps the open chat's "running in background" count fresh (cheap; only while the chat is on screen). */
+  async refreshChatProcs() {
+    const chat = this.chat
+    if (!chat?.liveId || this.route.view !== 'chat' || this.procsInFlight || !this.processesSupported) return
+    this.procsInFlight = true
+    try {
+      await this.chatProcesses(chat.liveId)
+    } catch {
+      /* shown when the sheet is opened */
+    } finally {
+      this.procsInFlight = false
+    }
+  }
+
+  /** Every running chat's processes, plus anything Hermes runs that no running chat owns. */
+  async allProcesses(): Promise<{ chats: ChatProcesses[]; other: BgProcess[] }> {
+    if (this.conn !== 'open') throw new Error('Not connected')
+    await this.refreshActive()
+    const chats: ChatProcesses[] = []
+    const owned = new Set<string>()
+    for (const l of Object.values(this.live)) {
+      try {
+        const processes = await this.chatProcesses(l.id)
+        for (const p of processes) owned.add(p.session_id)
+        if (processes.length) {
+          const row = this.sessions.find((s) => s.id === l.sessionKey)
+          chats.push({ liveId: l.id, storedId: l.sessionKey, title: row?.title || l.title || row?.preview || 'Untitled chat', processes })
+        }
+      } catch {
+        /* that chat closed meanwhile */
+      }
+    }
+    let other: BgProcess[] = []
+    try {
+      const res = await this.gw.request<{ processes?: { session_id: string; command: string; status: string; uptime?: number }[] }>('agents.list', {}, 15_000)
+      other = (res.processes ?? [])
+        .filter((p) => !owned.has(p.session_id))
+        .map((p) => ({ session_id: p.session_id, command: p.command, status: p.status, uptime_seconds: p.uptime ?? null }))
+    } catch (e) {
+      this.noteProcessError(e)
+    }
+    return { chats, other }
+  }
+
+  /** Stop one background process; only the chat that started it can. */
+  async killProcess(liveId: string, processId: string): Promise<{ status: string; output?: string }> {
+    const res = await this.gw.request<{ status: string; output?: string; error?: string }>('process.kill', { session_id: liveId, process_id: processId }, 20_000)
+    if (res.status === 'error' || res.status === 'not_found') throw new Error(res.error || 'Could not stop it')
+    void this.refreshChatProcs()
+    return res
+  }
+
+  /** Stop every background process Hermes is running, in every chat. */
+  async stopAllProcesses(): Promise<number> {
+    const res = await this.gw.request<{ killed?: number }>('process.stop', {}, 30_000)
+    void this.refreshChatProcs()
+    return res.killed ?? 0
+  }
+
   /** Token use of the open chat so far (live sessions only). */
   async chatUsage(): Promise<ChatUsage | null> {
     const chat = this.chat
@@ -406,6 +518,7 @@ export class AppState {
       remoteTurnAt: null,
       slow: false,
       needsSync: false,
+      runningProcs: 0,
     }
     if (storedId && this.conn === 'open') void this.join(false)
   }
@@ -694,6 +807,7 @@ export class AppState {
       } else return
       if (seq !== this.joinSeq || this.chat !== chat) return
       this.applySnapshot(chat, res, full)
+      if (!quiet) void this.refreshChatProcs()
       // The light check says the turn is over but this view never saw it finish: re-read once.
       if (!full && !res.running && chat.transcript.running) {
         chat.transcript.running = false

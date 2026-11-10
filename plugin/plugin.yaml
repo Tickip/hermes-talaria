@@ -1,5 +1,5 @@
 name: talaria
-version: 0.8.0
+version: 0.9.0
 description: "Talaria — a small, reliable phone chat client for this Hermes, served from the dashboard at /dashboard-plugins/talaria/app/index.html."
 author: Tickip
 kind: standalone

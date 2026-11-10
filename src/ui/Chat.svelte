@@ -9,11 +9,12 @@
   import ChatActions from './ChatActions.svelte'
   import Approvals from './Approvals.svelte'
   import ChatUsageView from './ChatUsageView.svelte'
+  import ChatProcessesView from './ChatProcessesView.svelte'
   import type { Item } from '../core/transcript'
 
   let { chat }: { chat: ChatState } = $props()
   let menuOpen = $state(false)
-  let sheet = $state<'model' | 'actions' | 'approvals' | 'usage' | null>(null)
+  let sheet = $state<'model' | 'actions' | 'approvals' | 'usage' | 'processes' | null>(null)
 
   // ── search inside this chat ──
   let searching = $state(false)
@@ -74,6 +75,11 @@
     {chat.title || 'Chat'}
     {#if app.profile}<span class="profile-sub">{app.profileLabel()}</span>{/if}
   </div>
+  {#if chat.runningProcs > 0}
+    <button class="procs-chip" onclick={() => (sheet = 'processes')} aria-label={`${chat.runningProcs} running in the background`} data-testid="procs-chip">
+      ⚙️ {chat.runningProcs}
+    </button>
+  {/if}
   <button class="icon-btn" aria-label="Search in chat" onclick={() => (searching ? closeSearch() : openSearch())}>🔍</button>
   <button class="icon-btn" aria-label="View options" aria-expanded={menuOpen} onclick={() => (menuOpen = !menuOpen)}>⋮</button>
 </header>
@@ -89,6 +95,11 @@
       🛡 Approvals{#if chat.info.yolo} · <span class="warn">skipped in this chat</span>{:else if chat.info.approvalMode} · {chat.info.approvalMode}{/if}
     </button>
     <button class="menu-item" onclick={() => { menuOpen = false; sheet = 'usage' }} data-testid="usage-button">📊 Usage and context</button>
+    {#if app.processesSupported}
+      <button class="menu-item" onclick={() => { menuOpen = false; sheet = 'processes' }} data-testid="processes-button">
+        ⚙️ Background processes{#if chat.runningProcs} · {chat.runningProcs} running{/if}
+      </button>
+    {/if}
     {#if chat.storedId}
       <button class="menu-item" onclick={() => { menuOpen = false; app.reloadChat() }} data-testid="reload-chat">🔄 Reload chat</button>
       <button class="menu-item" onclick={() => { menuOpen = false; sheet = 'actions' }}>✏️ Rename, pin or delete chat</button>
@@ -99,6 +110,10 @@
 {#if sheet === 'model'}
   <Sheet title="Model & reasoning" onclose={() => (sheet = null)}>
     <ModelPicker onclose={() => (sheet = null)} />
+  </Sheet>
+{:else if sheet === 'processes'}
+  <Sheet title="Background processes" onclose={() => (sheet = null)}>
+    <ChatProcessesView />
   </Sheet>
 {:else if sheet === 'usage'}
   <Sheet title="Usage" onclose={() => (sheet = null)}>
@@ -177,6 +192,7 @@
   .menu input { width: 20px; height: 20px; }
   .menu-item { text-align: left; border: 0; background: transparent; min-height: 40px; padding: 0; font-size: 15px; color: var(--text); overflow-wrap: anywhere; }
   .warn { color: var(--warn); }
+  .procs-chip { border: 1px solid color-mix(in srgb, var(--ok) 45%, var(--border)); background: color-mix(in srgb, var(--ok) 12%, transparent); color: var(--text); border-radius: 999px; padding: 4px 10px; min-height: 32px; font-size: 13px; white-space: nowrap; }
   .searchbar { display: flex; align-items: center; gap: 2px; padding: 6px 4px 6px 12px; border-bottom: 1px solid var(--border); }
   .searchbar input { flex: 1; min-width: 0; background: var(--bg-raised); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; font-size: 16px; }
   .count { font-size: 13px; color: var(--text-dim); min-width: 40px; text-align: center; }

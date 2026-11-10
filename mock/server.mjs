@@ -47,7 +47,9 @@ const FILES = {
 // ── state ───────────────────────────────────────────────────────────────
 let state
 function reset() {
+  for (const x of state?.procs?.values() ?? []) clearInterval(x.timer)
   state = {
+    procs: new Map(), // background processes: id → process
     authed: new Set(),
     tickets: new Set(),
     sessions: new Map(), // storedId → session
@@ -98,6 +100,36 @@ function goLive(s) {
     state.live.set(s.liveId, s)
   }
   return s
+}
+
+// ── background processes ────────────────────────────────────────────────
+function procRow(x) {
+  const up = Math.round(((x.exitedAt ?? Date.now()) - x.started) / 1000)
+  return {
+    session_id: x.id, command: x.command, cwd: x.cwd, pid: x.pid, status: x.status, uptime_seconds: up,
+    started_at: new Date(x.started).toISOString(), started_epoch: x.started / 1000, output_preview: x.output.slice(-200),
+    output_tail: x.output.slice(-4000), exit_code: x.exitCode ?? null, exited_at: x.exitedAt ? x.exitedAt / 1000 : null,
+    completion_reason: x.reason ?? null, notify_on_complete: true,
+  }
+}
+function finishProc(x, code, reason) {
+  clearInterval(x.timer)
+  x.status = 'exited'
+  x.exitCode = code
+  x.reason = reason
+  x.exitedAt = Date.now()
+  x.output += reason === 'killed' ? '\n[terminated]\n' : `\n[exited ${code}]\n`
+}
+function startProc(s, command, seconds) {
+  const x = { id: rid('proc_'), sessionKey: s.storedId, command, cwd: '/home/hermes/project', pid: 4000 + state.procs.size, status: 'running', started: Date.now(), output: `$ ${command}\n`, timer: null }
+  let n = 0
+  x.timer = setInterval(() => {
+    n++
+    x.output += `[${new Date().toISOString().slice(11, 19)}] tick ${n}: compiled ${n * 3} modules\n`
+    if (seconds && n >= seconds) finishProc(x, 0, 'completed')
+  }, 1000)
+  state.procs.set(x.id, x)
+  return x
 }
 
 // ── wire helpers ────────────────────────────────────────────────────────
@@ -262,6 +294,29 @@ const methods = {
       context_source: 'provider_usage', context_estimated: false, avg_latency_s: 2.4, avg_tps: 38.5,
     }
   },
+  // Background processes (tools/process_registry): owned by the chat that started them.
+  'process.list': (ws, p) => {
+    const s = state.live.get(p.session_id)
+    if (!s) throw rpcError(4007, 'session not found')
+    return { processes: [...state.procs.values()].filter((x) => x.sessionKey === s.storedId).map(procRow) }
+  },
+  'process.kill': (ws, p) => {
+    const s = state.live.get(p.session_id)
+    if (!s) throw rpcError(4007, 'session not found')
+    const x = state.procs.get(p.process_id)
+    if (!x || x.sessionKey !== s.storedId) throw rpcError(4044, `no such process: ${p.process_id}`)
+    if (x.status !== 'running') return { status: 'already_exited', session_id: x.id, command: x.command, exit_code: x.exitCode }
+    finishProc(x, -15, 'killed')
+    return { status: 'killed', session_id: x.id, command: x.command, exit_code: -15, output: x.output.slice(-2000) }
+  },
+  'process.stop': () => {
+    let killed = 0
+    for (const x of state.procs.values()) if (x.status === 'running') { finishProc(x, -15, 'killed'); killed++ }
+    return { killed }
+  },
+  'agents.list': () => ({
+    processes: [...state.procs.values()].map((x) => ({ session_id: x.id, command: x.command.slice(0, 80), status: x.status, uptime: Math.round((Date.now() - x.started) / 1000) })),
+  }),
   'session.active_list': () => ({
     sessions: [...state.live.values()].map((s) => ({ id: s.liveId, session_key: s.storedId, status: s.status, title: s.title, last_active: s.lastActive, message_count: s.messages.length, model: 'mock', preview: '', started_at: s.startedAt, current: false })),
   }),
@@ -641,6 +696,13 @@ const server = http.createServer(async (req, res) => {
         if (!s) return json(res, 404, { detail: 'no session' })
         s.muted = q.off !== '1'
         return json(res, 200, { muted: s.muted })
+      }
+      case '/__mock/proc': {
+        // The agent starts a background process in this chat (e.g. a dev server).
+        const s = findSession()
+        if (!s) return json(res, 404, { detail: 'no session' })
+        const x = startProc(s, q.command || 'npm run dev', Number(q.seconds || 0))
+        return json(res, 200, { id: x.id })
       }
       case '/__mock/reclaim': {
         // Hermes reaps an idle live session (idle_timeout / lru_evict): the live id dies.

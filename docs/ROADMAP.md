@@ -39,13 +39,14 @@ Status: ☐ planned · ◐ in progress · ☑ done
 | 14 | Push notifications | Phone buzzes when Hermes needs approval or finishes, even with the app closed. Done in the Android app alone (background connection over your network), no server changes. | ☑ (0.7.0, Android 0.2.0) |
 | 15 | Usage display | Tokens, context fill and speed per chat (⋮ → Usage and context); tokens per day and per model (list ⋮ → Usage). Cost only shown when Hermes knows a price. | ☑ (0.8.0) |
 | 16 | Scheduled jobs view | See, run and pause Hermes cron jobs. | ☐ |
-| 17 | Background processes | See what the agent is running and stop runaway ones. | ☐ |
+| 17 | Background processes | Per chat (⚙ chip / ⋮ → Background processes) with live output and Stop; all chats (list ⋮ → Processes) grouped by chat, with Stop all. | ☑ (0.9.0) |
 | 18 | Chat list sidebar | Other chats beside the open one on wide screens, a slide-over drawer on phones; hide/show with « / ☰ or Ctrl+B. | ☑ (0.6.0) |
 
 ## Done
 
 | Version | Change |
 |---|---|
+| 0.9.0 | Background processes: see, follow output and stop, per chat and across all chats |
 | 0.8.0 | Usage: per-chat tokens, context fill and speed; tokens per day and per model |
 | 0.7.1 | Chats Hermes closed in the background and reopened (idle timeout, desktop) keep updating; sending in them works; **Reload chat** in the ⋮ menu (or tap the open chat in the sidebar) |
 | 0.7.0 | Notifications in the Android app (needs you / finished); opening a chat clears its notification |
