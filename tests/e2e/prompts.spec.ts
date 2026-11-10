@@ -83,3 +83,33 @@ test('a waiting ask in another chat is flagged', async ({ page, request }) => {
   await expect(page.locator('.topbar .title')).toHaveText('Other chat')
   await expect(page.getByTestId('prompt-approval')).toBeVisible()
 })
+
+test('a question answered on the desktop disappears from the phone', async ({ page, request }) => {
+  test.setTimeout(60_000)
+  await login(page)
+  await openChat(page, 'Welcome to the mock')
+  const id = decodeURIComponent((await page.evaluate(() => location.hash)).replace('#/s/', ''))
+  // A long turn that stops for an approval.
+  await request.post(`/__mock/research?session=${encodeURIComponent(id)}&pause=20`)
+  await expect(page.getByText('Fair hit on "clean"')).toBeVisible()
+  await request.post(`/__mock/ask?session=${encodeURIComponent(id)}&kind=approval`)
+  await expect(page.getByTestId('prompt-dock')).toBeVisible()
+  // Answered on the desktop: Hermes tells the phone nothing.
+  await page.waitForTimeout(2000)
+  await request.post(`/__mock/answer?session=${encodeURIComponent(id)}`)
+  // The 10 s check sees the chat is no longer waiting.
+  await expect(page.getByTestId('prompt-dock')).toHaveCount(0, { timeout: 15_000 })
+})
+
+test('a card goes away when its turn ends', async ({ page, request }) => {
+  test.setTimeout(60_000)
+  await login(page)
+  await openChat(page, 'Welcome to the mock')
+  const id = encodeURIComponent(decodeURIComponent((await page.evaluate(() => location.hash)).replace('#/s/', '')))
+  await request.post(`/__mock/ask?session=${id}&kind=approval`)
+  await expect(page.getByTestId('prompt-dock')).toBeVisible()
+  await page.waitForTimeout(2000)
+  await request.post(`/__mock/answer?session=${id}`)
+  // The mock finishes the turn right after the answer ("Answer received…" + message.complete).
+  await expect(page.getByTestId('prompt-dock')).toHaveCount(0, { timeout: 5_000 })
+})

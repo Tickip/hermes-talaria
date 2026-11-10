@@ -218,6 +218,9 @@ function parseRoute(hash: string): Route {
   return { view: 'list' }
 }
 
+/** Events that mean the agent is moving again (so it is not waiting on a question). */
+const AGENT_PROGRESS = new Set(['message.delta', 'message.interim', 'tool.start', 'tool.complete', 'reasoning.delta', 'thinking.delta'])
+
 /** Hermes no longer has that live session (closed in the background). */
 function isGoneError(e: unknown): boolean {
   const err = e as { code?: number; message?: string }
@@ -633,6 +636,7 @@ export class AppState {
         }
       }
       this.live = map
+      this.settlePromptsFromActive()
       this.followLiveId()
       this.checkWaitingWithoutCard()
     } catch {
@@ -886,7 +890,49 @@ export class AppState {
     if (!open.some((r) => r.method === 'approval') && res.pending_approval) {
       prompts = upsertPrompt(prompts, promptFromPendingApproval(res.session_id, res.pending_approval))
     }
+    for (const p of prompts) if (!this.promptSeenAt.has(p.id)) this.promptSeenAt.set(p.id, Date.now())
     this.prompts = prompts
+  }
+
+  // ── cards answered elsewhere ───────────────────────────────────────
+  // Hermes tells no one when a question is answered on another device (only
+  // timeouts and interrupts are announced), so a card here can outlive its
+  // question. Signs it was answered: the turn ends, the agent carries on
+  // (it is blocked while it waits), or the chat stops being "waiting".
+
+  private promptSeenAt = new Map<string, number>()
+  private settleTimer: ReturnType<typeof setTimeout> | null = null
+  private lastSettleCheck = 0
+
+  private dropPrompts(keep: (p: Prompt) => boolean) {
+    const next = this.prompts.filter(keep)
+    if (next.length === this.prompts.length) return
+    for (const p of this.prompts) if (!next.includes(p)) this.promptSeenAt.delete(p.id)
+    this.prompts = next
+  }
+
+  /** The agent did something after a card appeared: ask Hermes which questions are still open. */
+  private settlePromptsSoon(sessionId: string) {
+    const now = Date.now()
+    const stale = this.prompts.some((p) => p.sessionId === sessionId && now - (this.promptSeenAt.get(p.id) ?? now) > 1500)
+    if (!stale || this.settleTimer) return
+    const wait = Math.max(800, 3000 - (now - this.lastSettleCheck))
+    this.settleTimer = setTimeout(() => {
+      this.settleTimer = null
+      this.lastSettleCheck = Date.now()
+      if (this.chat?.liveId === sessionId) void this.join(true)
+    }, wait)
+  }
+
+  /** Hermes lists the chat as no longer waiting: its cards were answered (or withdrawn) somewhere. */
+  private settlePromptsFromActive() {
+    const now = Date.now()
+    const live = Object.values(this.live)
+    this.dropPrompts((p) => {
+      const l = live.find((x) => x.id === p.sessionId)
+      if (!l || l.status === 'waiting') return true
+      return now - (this.promptSeenAt.get(p.id) ?? now) < 6000
+    })
   }
 
   /** Running state, in-flight text, queue and asks — without touching the transcript. */
@@ -983,6 +1029,11 @@ export class AppState {
         return
       }
     }
+    // A turn cannot finish while it waits for an answer: its cards are settled.
+    if (ev.type === 'message.complete' && ev.session_id) {
+      const sid = ev.session_id
+      this.dropPrompts((p) => p.sessionId !== sid)
+    } else if (ev.session_id && AGENT_PROGRESS.has(ev.type)) this.settlePromptsSoon(ev.session_id)
     const chat = this.chat
     if (chat && ev.session_id && ev.session_id === chat.liveId) {
       this.lastChatEventAt = Date.now()
@@ -1014,6 +1065,7 @@ export class AppState {
   private onServerRequest(req: ServerRequest) {
     const prompt = promptFromRequest(req)
     if (!prompt) return // not ours to answer (desktop-window bridges); another client will
+    if (!this.promptSeenAt.has(prompt.id)) this.promptSeenAt.set(prompt.id, Date.now())
     this.prompts = upsertPrompt(this.prompts, prompt)
     try {
       navigator.vibrate?.(80)

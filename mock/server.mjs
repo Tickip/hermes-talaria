@@ -183,7 +183,7 @@ function settle(s, id, result) {
   if (!req) return false
   s.open.delete(id)
   s.status = s.running ? 'working' : 'idle'
-  emit(s, 'request.cancel', { id, method: req.method, reason: 'resolved' })
+  // Like Hermes: an answer is NOT announced to the other devices (only timeouts/interrupts are).
   state.answers.push({ method: req.method, result })
   req.resolve(result)
   return true
@@ -495,7 +495,10 @@ const methods = {
   },
   'session.interrupt': (ws, p) => {
     const s = state.live.get(p.session_id)
-    if (s) for (const id of [...s.open.keys()]) settle(s, id, { choice: 'deny' })
+    if (s) for (const [id, req] of [...s.open.entries()]) {
+      settle(s, id, { choice: 'deny' })
+      emit(s, 'request.cancel', { id, method: req.method, reason: 'interrupted' }) // Hermes announces these
+    }
     return { ok: true }
   },
   'approval.respond': (ws, p) => {
@@ -716,6 +719,14 @@ const server = http.createServer(async (req, res) => {
         if (!s) return json(res, 404, { detail: 'no session' })
         s.muted = q.off !== '1'
         return json(res, 200, { muted: s.muted })
+      }
+      case '/__mock/answer': {
+        // The desktop answers the open question (the phone hears nothing about it).
+        const s = findSession()
+        const req = s && [...s.open.values()][0]
+        if (!req) return json(res, 404, { detail: 'nothing open' })
+        settle(s, req.id, req.method === 'approval' ? { choice: 'once' } : { answers: { q1: 'red' } })
+        return json(res, 200, { ok: true })
       }
       case '/__mock/cronspeed':
         state.cronRunMs = Number(q.ms || 1500)
