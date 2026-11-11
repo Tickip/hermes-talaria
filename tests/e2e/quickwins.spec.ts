@@ -94,3 +94,21 @@ test('timestamps and copying a reply', async ({ page, context }) => {
   const clip = await page.evaluate(() => navigator.clipboard.readText())
   expect(clip).toContain('You said: "copy me"')
 })
+
+test('a new chat starts empty after the last new chat was sent', async ({ page }) => {
+  await login(page)
+  await page.getByRole('button', { name: /New chat/ }).click()
+  const box = page.locator('textarea[aria-label=Message]')
+  await box.fill('first new chat message')
+  await page.waitForTimeout(600) // the draft has been saved by now
+  await page.click('button[aria-label=Send]')
+  await expect(page.getByText('You said: "first new chat message"')).toBeVisible()
+  await page.waitForTimeout(600)
+  await page.getByRole('button', { name: 'Back to chats' }).click()
+  await page.getByRole('button', { name: /New chat/ }).click()
+  await expect(page.locator('.topbar .title')).toHaveText('New chat')
+  await expect(box).toHaveValue('')
+  // And after a reload too (drafts are stored on the device).
+  await page.reload()
+  await expect(page.locator('textarea[aria-label=Message]')).toHaveValue('')
+})

@@ -46,6 +46,7 @@ Status: ☐ planned · ◐ in progress · ☑ done
 
 | Version | Change |
 |---|---|
+| 0.12.2 | A new chat no longer starts with the text of the last new chat you sent |
 | 0.12.1 | Hermes compacting a long chat mid-turn no longer makes the turn appear twice; its restated request shows as a quiet note |
 | 0.12.0 | Unread dots (Hermes's own read state, shared with the desktop); share to Talaria from other Android apps; notifications say what Hermes is asking (Android 0.3.0) |
 | 0.11.0 | Tap a queued message to stop the current turn and send it now |

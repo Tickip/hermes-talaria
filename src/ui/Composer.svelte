@@ -41,10 +41,12 @@
       }
     }, 300)
   }
-  function clearDraft() {
+  /** Forget a draft. `key` is where the text was typed: a new chat gets its real id while sending. */
+  function clearDraft(key = draftKey) {
     if (saveTimer) clearTimeout(saveTimer)
     try {
-      localStorage.removeItem(DRAFT_PREFIX + draftKey)
+      localStorage.removeItem(DRAFT_PREFIX + key)
+      if (key !== draftKey) localStorage.removeItem(DRAFT_PREFIX + draftKey)
     } catch {
       /* storage unavailable */
     }
@@ -189,6 +191,7 @@
     suggestions = []
     busy = true
     const body = text
+    const typedIn = draftKey
     text = ''
     queueMicrotask(autosize)
     try {
@@ -213,7 +216,7 @@
           throw e
         }
       }
-      clearDraft()
+      clearDraft(typedIn)
     } catch (e) {
       // Put the text back so nothing typed is lost.
       if (!text) text = body
