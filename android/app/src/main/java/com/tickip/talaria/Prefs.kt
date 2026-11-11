@@ -15,6 +15,16 @@ class Prefs(context: Context) {
         get() = sp.getString("last_url", null)
         set(value) = sp.edit().putString("last_url", value).apply()
 
+    /** Ask for fingerprint / face / screen lock before showing the app. */
+    var lockEnabled: Boolean
+        get() = sp.getBoolean("lock_enabled", false)
+        set(value) = sp.edit().putBoolean("lock_enabled", value).apply()
+
+    /** How long the app may be away before it locks again (0 = every time). */
+    var lockAfterMs: Long
+        get() = sp.getLong("lock_after_ms", 60_000L)
+        set(value) = sp.edit().putLong("lock_after_ms", value).apply()
+
     /** Notifications from a background watcher. */
     var notify: Boolean
         get() = sp.getBoolean("notify", true)

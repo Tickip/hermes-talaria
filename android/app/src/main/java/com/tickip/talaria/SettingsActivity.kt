@@ -13,6 +13,9 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
+import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
 
@@ -58,6 +61,33 @@ class SettingsActivity : Activity() {
         }
         finished.setOnCheckedChangeListener { _, on -> prefs.notifyFinished = on }
         findViewById<Button>(R.id.battery).setOnClickListener { askBatteryExemption() }
+
+        // App lock
+        val lockSwitch = findViewById<Switch>(R.id.lock)
+        val lockAfter = findViewById<Spinner>(R.id.lock_after)
+        val lockStatus = findViewById<TextView>(R.id.lock_status)
+        val choices = listOf("Every time I open it" to 0L, "After 1 minute away" to 60_000L, "After 5 minutes away" to 300_000L, "After 15 minutes away" to 900_000L)
+        lockAfter.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, choices.map { it.first })
+        lockAfter.setSelection(choices.indexOfFirst { it.second == prefs.lockAfterMs }.coerceAtLeast(0))
+        lockAfter.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                prefs.lockAfterMs = choices[position].second
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+        lockSwitch.isChecked = prefs.lockEnabled && AppLock.deviceSecure(this)
+        lockAfter.isEnabled = lockSwitch.isChecked
+        lockSwitch.setOnCheckedChangeListener { _, on ->
+            if (on && !AppLock.deviceSecure(this)) {
+                lockSwitch.isChecked = false
+                lockStatus.text = getString(R.string.lock_needs_screen_lock)
+                lockStatus.visibility = View.VISIBLE
+                return@setOnCheckedChangeListener
+            }
+            lockStatus.visibility = View.GONE
+            prefs.lockEnabled = on
+            lockAfter.isEnabled = on
+        }
 
         fun save() {
             prefs.dashboardOverride = dashboard.text.toString().trim().let { if (it.isEmpty()) "" else Prefs.normalize(it) ?: "" }

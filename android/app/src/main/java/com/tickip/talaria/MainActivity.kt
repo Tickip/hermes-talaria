@@ -66,6 +66,7 @@ class MainActivity : Activity() {
     private lateinit var errorDetail: TextView
 
     private var loadedServer: String? = null
+    private lateinit var lock: AppLock
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var pendingPermission: PermissionRequest? = null
 
@@ -73,6 +74,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
         setContentView(R.layout.activity_main)
+        lock = AppLock(this, prefs)
         web = findViewById(R.id.web)
         progress = findViewById(R.id.progress)
         errorView = findViewById(R.id.error)
@@ -145,6 +147,16 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        lock.onShown()
+    }
+
+    override fun onStop() {
+        lock.onHidden()
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         visible = true
@@ -176,6 +188,7 @@ class MainActivity : Activity() {
     @Deprecated("Activity back handling; targetSdk 34 still delivers it")
     override fun onBackPressed() {
         when {
+            lock.locked -> moveTaskToBack(true)
             errorView.visibility == View.VISIBLE && web.canGoBack() -> { hideError(); web.goBack() }
             web.canGoBack() -> web.goBack()
             // Keep the app (and its connection) alive instead of finishing it.
@@ -240,7 +253,7 @@ class MainActivity : Activity() {
             builtInZoomControls = false
             allowFileAccess = false
             allowContentAccess = true
-            userAgentString = "$userAgentString TalariaShell/0.3.0"
+            userAgentString = "$userAgentString TalariaShell/0.4.0"
         }
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
@@ -354,6 +367,7 @@ class MainActivity : Activity() {
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (lock.onActivityResult(requestCode, resultCode)) return
         if (requestCode == REQ_FILES) {
             val callback = fileCallback
             fileCallback = null

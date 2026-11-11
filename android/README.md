@@ -25,6 +25,9 @@ Long-press the app icon for **Server settings** and **Reload**.
 - Picture uploads through the system picker
 - Downloads (including ones the page generates) saved to Downloads
 - Links to other sites open in your normal browser
+- **App lock** (Server settings → App lock): asks for your fingerprint, face or
+  screen lock when you open the app, every time or after 1, 5 or 15 minutes
+  away. Notifications keep arriving while it is locked.
 - **Share to Talaria**: share text, a link, pictures or files from any app, pick
   the chat (or a new one), and it lands in that chat's message box. Nothing is
   sent until you press Send. Up to 25 MB per file, 40 MB per share. Needs the

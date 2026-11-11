@@ -291,6 +291,28 @@ export async function pinSession(id: string, pinned: boolean, profile: string | 
   await patchSession(id, { pinned }, profile, pinned ? 'Pinning chat' : 'Unpinning chat')
 }
 
+/** A chat whose messages match a search, with the matching passage (>>> <<< mark the match). */
+export interface ChatSearchHit {
+  id: string
+  title: string
+  snippet: string
+  lastActive: number
+}
+
+/** Search every chat's messages (Hermes's full-text index), one hit per chat. */
+export async function searchChats(q: string, profile: string | null, limit = 30): Promise<ChatSearchHit[]> {
+  const params = new URLSearchParams({ q, limit: String(limit) })
+  if (profile) params.set('profile', profile)
+  const res = await api(`/api/sessions/search?${params}`)
+  const body = await jsonOrThrow<{ results?: Record<string, unknown>[] }>(res, 'Searching')
+  return (body.results ?? []).map((r) => ({
+    id: String(r.id || r.session_id || ''),
+    title: String(r.title || ''),
+    snippet: String(r.snippet || ''),
+    lastActive: Number(r.last_active || r.session_started || r.started_at || 0),
+  })).filter((r) => r.id)
+}
+
 /** Hermes's read-state watermark (shared with the desktop app): read = no dot until new activity. */
 export async function setSessionUnread(id: string, unread: boolean, profile: string | null): Promise<void> {
   await patchSession(id, { unread }, profile, unread ? 'Marking unread' : 'Marking read')

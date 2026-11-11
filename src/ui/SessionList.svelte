@@ -1,6 +1,7 @@
 <script lang="ts">
   import { app } from './app.svelte'
   import { relativeTime } from './format'
+  import { searchChats, type ChatSearchHit } from '../core/api'
   import Sheet from './Sheet.svelte'
   import ChatActions from './ChatActions.svelte'
 
@@ -10,6 +11,55 @@
   let profileOpen = $state(false)
 
   const rows = $derived(app.chatRows(query))
+
+  // ── search inside every chat's messages (Hermes's full-text index) ──
+  let hits = $state<ChatSearchHit[]>([])
+  let searchingText = $state(false)
+  let searchError = $state('')
+  let searchSeq = 0
+  $effect(() => {
+    const q = query.trim()
+    const profile = app.profile
+    const seq = ++searchSeq
+    hits = []
+    searchError = ''
+    if (q.length < 2) {
+      searchingText = false
+      return
+    }
+    searchingText = true
+    const t = setTimeout(() => {
+      searchChats(q, profile)
+        .then((r) => {
+          if (seq === searchSeq) hits = r
+        })
+        .catch((e) => {
+          if (seq === searchSeq) searchError = (e as Error).message || 'Search failed'
+        })
+        .finally(() => {
+          if (seq === searchSeq) searchingText = false
+        })
+    }, 300)
+    return () => clearTimeout(t)
+  })
+  /** Snippet as text parts; Hermes marks the match with >>> <<<. */
+  function parts(snippet: string): { text: string; hit: boolean }[] {
+    const out: { text: string; hit: boolean }[] = []
+    const re = />>>([\s\S]*?)<<</g
+    let last = 0
+    for (const m of snippet.matchAll(re)) {
+      if (m.index! > last) out.push({ text: snippet.slice(last, m.index), hit: false })
+      out.push({ text: m[1], hit: true })
+      last = m.index! + m[0].length
+    }
+    if (last < snippet.length) out.push({ text: snippet.slice(last), hit: false })
+    return out
+  }
+  function openHit(h: ChatSearchHit) {
+    app.pendingChatSearch = query.trim()
+    app.navigate(`#/s/${encodeURIComponent(h.id)}`)
+  }
+  const titleOf = (h: ChatSearchHit) => h.title || app.sessions.find((x) => x.id === h.id)?.title || app.sessions.find((x) => x.id === h.id)?.preview || 'Untitled chat'
 
   const waitingCount = $derived(Object.values(app.live).filter((l) => l.status === 'waiting').length)
 </script>
@@ -54,7 +104,7 @@
 {/if}
 
 <div class="search">
-  <input type="search" placeholder="Search chats" bind:value={query} aria-label="Search chats" />
+  <input type="search" placeholder="Search chats and messages" bind:value={query} aria-label="Search chats" />
 </div>
 
 <div class="list">
@@ -62,8 +112,10 @@
     <div class="empty"><span class="spinner"></span></div>
   {:else if app.sessionsError && app.sessions.length === 0}
     <div class="empty">{app.sessionsError}</div>
-  {:else if rows.length === 0}
-    <div class="empty">{query ? 'No chats match.' : 'No chats yet.'}</div>
+  {:else if rows.length === 0 && !query.trim()}
+    <div class="empty">No chats yet.</div>
+  {:else if rows.length === 0 && query.trim().length < 2}
+    <div class="empty">No chat names match.</div>
   {/if}
   {#each rows as row (row.id)}
     <div class="row" data-testid="session-row">
@@ -88,6 +140,23 @@
         onclick={(e) => { e.preventDefault(); e.stopPropagation(); actionsFor = { id: row.id, title: row.title || row.preview } }}>⋯</button>
     </div>
   {/each}
+
+  {#if query.trim().length >= 2}
+    <div class="section" data-testid="message-results">
+      <div class="section-head">In messages {#if searchingText}<span class="spinner"></span>{/if}</div>
+      {#if searchError}
+        <div class="empty small">{searchError}</div>
+      {:else if !searchingText && hits.length === 0}
+        <div class="empty small">No messages contain “{query.trim()}”.</div>
+      {/if}
+      {#each hits as h (h.id)}
+        <button class="hit" onclick={() => openHit(h)} data-testid="message-hit">
+          <span class="hit-top"><span class="hit-title">{titleOf(h)}</span><span class="time">{relativeTime(h.lastActive)}</span></span>
+          <span class="snippet">{#each parts(h.snippet) as part, i (i)}{#if part.hit}<mark>{part.text}</mark>{:else}{part.text}{/if}{/each}</span>
+        </button>
+      {/each}
+    </div>
+  {/if}
 </div>
 
 {#if actionsFor}
@@ -124,5 +193,14 @@
   .row-title.unread { font-weight: 700; }
   .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); margin-right: 7px; vertical-align: 1px; }
   .time { font-size: 12px; color: var(--text-faint); white-space: nowrap; }
+  .section { padding: 12px 0 0; }
+  .section-head { display: flex; align-items: center; gap: 8px; padding: 6px 16px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-faint); }
+  .empty.small { padding: 8px 16px 16px; font-size: 14px; text-align: left; }
+  .hit { display: flex; flex-direction: column; gap: 3px; width: 100%; text-align: left; border: 0; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); background: transparent; padding: 10px 16px; }
+  .hit:active { background: var(--bg-raised); }
+  .hit-top { display: flex; justify-content: space-between; gap: 10px; }
+  .hit-title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .snippet { font-size: 14px; color: var(--text-dim); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  mark { background: color-mix(in srgb, var(--accent) 30%, transparent); color: var(--text); border-radius: 3px; padding: 0 1px; }
   .fab { position: fixed; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); border-radius: 999px; padding: 12px 20px; box-shadow: 0 6px 20px rgba(0,0,0,.35); }
 </style>

@@ -21,4 +21,8 @@
     <string name="notify_denied">Android notifications are off for Talaria. Turn them on in the app\'s system settings.</string>
     <string name="dashboard_label">Hermes dashboard address for notifications (blank = work it out)</string>
     <string name="share_label">Talaria</string>
+    <string name="lock_heading">App lock</string>
+    <string name="lock_intro">Talaria can approve commands on your server, so it can ask for your fingerprint, face or screen lock before showing anything. Notifications keep arriving while it is locked.</string>
+    <string name="lock_switch">Lock Talaria</string>
+    <string name="lock_needs_screen_lock">Set up a screen lock (PIN, pattern or password) in Android settings first.</string>
 </resources>

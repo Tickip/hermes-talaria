@@ -66,6 +66,16 @@
     searching = true
     queueMicrotask(() => searchInput?.focus())
   }
+  // Opened from a search across chats: look for the same words in this chat.
+  $effect(() => {
+    const q = app.pendingChatSearch
+    if (q === null || chat.loading) return
+    untrack(() => {
+      app.pendingChatSearch = null
+      searching = true
+      query = q
+    })
+  })
   function closeSearch() {
     searching = false
     query = ''

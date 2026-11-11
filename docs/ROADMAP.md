@@ -1,5 +1,7 @@
 # Roadmap
 
+Open ideas live in [IDEAS.md](IDEAS.md).
+
 Ideas agreed for Talaria after v0.2.0. Each uses capabilities Hermes already has.
 Status: ☐ planned · ◐ in progress · ☑ done
 
@@ -46,6 +48,7 @@ Status: ☐ planned · ◐ in progress · ☑ done
 
 | Version | Change |
 |---|---|
+| 0.13.0 | Search inside every chat's messages; file edits as collapsible diffs; tool calls with full command, output and exit code (collapsible); app lock with fingerprint/face/screen lock (Android 0.4.0) |
 | 0.12.2 | A new chat no longer starts with the text of the last new chat you sent |
 | 0.12.1 | Hermes compacting a long chat mid-turn no longer makes the turn appear twice; its restated request shows as a quiet note |
 | 0.12.0 | Unread dots (Hermes's own read state, shared with the desktop); share to Talaria from other Android apps; notifications say what Hermes is asking (Android 0.3.0) |

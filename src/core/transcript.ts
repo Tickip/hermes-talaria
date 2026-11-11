@@ -39,6 +39,10 @@ export interface ToolItem {
   args?: Record<string, unknown>
   summary?: string
   result?: string
+  /** The tool's full result as Hermes sent it (object or text). Live only, except file edits. */
+  output?: unknown
+  /** Terminal-rendered edit diff from the live event, when Hermes sent one. */
+  inlineDiff?: string
   status: 'running' | 'done' | 'error'
   durationS?: number
 }
@@ -163,6 +167,8 @@ export function fromHistory(messages: HistoryMessage[]): Item[] {
         name: m.name || 'tool',
         context: m.context || '',
         args: m.args ?? undefined,
+        // Hermes keeps the result of file edits (patch, write_file) in history; other outputs are live only.
+        ...(m.content != null ? { output: m.content } : {}),
         status: 'done',
       })
     } else if (m.role === 'system' && textOf(m).trim()) {
@@ -221,6 +227,15 @@ function reconcileInner(current: Item[], fresh: Item[]): Item[] {
       if (old.kind === 'user' && merged.kind === 'user') {
         if (old.images) merged.images = old.images
         if (old.files) merged.files = old.files
+      }
+      // Live details the saved history doesn't keep (command output, timing): carry them over.
+      if (old.kind === 'tool' && merged.kind === 'tool' && old.toolId === merged.toolId) {
+        merged.output ??= old.output
+        merged.result ??= old.result
+        merged.inlineDiff ??= old.inlineDiff
+        merged.durationS ??= old.durationS
+        merged.summary ??= old.summary
+        if (old.status === 'error') merged.status = 'error'
       }
       out.push(merged)
     } else out.push(next)
@@ -336,9 +351,14 @@ export function applyEvent(t: Transcript, ev: GatewayEvent): { needsSnapshot: bo
       const toolId = str(p.tool_id)
       const tool = [...t.items].reverse().find((i) => i.kind === 'tool' && i.toolId === toolId) as ToolItem | undefined
       if (tool) {
-        tool.status = p.error ? 'error' : 'done'
+        const out = p.result
+        const failed = !!p.error || (out != null && typeof out === 'object' && ((out as Record<string, unknown>).success === false || !!str((out as Record<string, unknown>).error)))
+        tool.status = failed ? 'error' : 'done'
         tool.summary = str(p.summary) || undefined
-        tool.result = str(p.result_text) || (typeof p.result === 'string' ? p.result : undefined)
+        tool.result = str(p.result_text) || (typeof out === 'string' ? out : undefined)
+        tool.output = out ?? tool.output
+        if (p.args && typeof p.args === 'object') tool.args = p.args as Record<string, unknown>
+        if (str(p.inline_diff)) tool.inlineDiff = str(p.inline_diff)
         tool.durationS = typeof p.duration_s === 'number' ? p.duration_s : undefined
       }
       return { needsSnapshot: false }

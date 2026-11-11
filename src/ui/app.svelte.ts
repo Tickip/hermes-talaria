@@ -552,6 +552,9 @@ export class AppState {
     this.navigate(storedId ? `#/s/${encodeURIComponent(storedId)}` : '#/new')
   }
 
+  /** Opening a chat from a search: start its in-chat search with this text. */
+  pendingChatSearch = $state<string | null>(null)
+
   /** Token use of the open chat so far (live sessions only). */
   async chatUsage(): Promise<ChatUsage | null> {
     const chat = this.chat

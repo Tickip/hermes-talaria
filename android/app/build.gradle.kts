@@ -12,8 +12,8 @@ android {
         minSdk = 26
         // 34: keeps the classic (non edge-to-edge) window so the keyboard resizes the page.
         targetSdk = 34
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.4.0"
     }
 
     // Release signing comes from the environment (GitHub secrets in CI) and is

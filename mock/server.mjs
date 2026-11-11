@@ -749,6 +749,36 @@ const server = http.createServer(async (req, res) => {
         settle(s, req.id, req.method === 'approval' ? { choice: 'once' } : { answers: { q1: 'red' } })
         return json(res, 200, { ok: true })
       }
+      case '/__mock/edit': {
+        // A turn that edits a file (patch with a stored diff) and runs a failing command.
+        const s = findSession()
+        if (!s) return json(res, 404, { detail: 'no session' })
+        goLive(s)
+        const prompt = 'fix the merge'
+        addMessage(s, { role: 'user', text: prompt })
+        Object.assign(s, { inflightUser: prompt, running: true, status: 'working', inflight: '' })
+        emit(s, 'message.start', {})
+        void (async () => {
+          const pArgs = { path: '/srv/app/tools/merge.py', old_string: '    return a', new_string: '    if b:\n        return b\n    return a' }
+          const diff = '--- a/tools/merge.py\n+++ b/tools/merge.py\n@@ -10,2 +10,4 @@\n def merge(a, b):\n-    return a\n+    if b:\n+        return b\n+    return a\n'
+          emit(s, 'tool.start', { tool_id: 'e1', name: 'patch', context: pArgs.path, args: pArgs })
+          await sleep(200)
+          emit(s, 'tool.complete', { tool_id: 'e1', name: 'patch', args: pArgs, result: { success: true, diff }, summary: 'patched', duration_s: 0.1 })
+          addMessage(s, { role: 'tool', name: 'patch', context: pArgs.path, args: pArgs, tool_call_id: 'e1', content: JSON.stringify({ success: true, diff }) })
+          const tArgs = { command: 'pytest -q tests/test_merge.py' }
+          emit(s, 'tool.start', { tool_id: 'e2', name: 'terminal', context: tArgs.command, args: tArgs })
+          await sleep(200)
+          const out = { output: 'F.\n=== FAILURES ===\ntest_merge_prefers_b: assert merge(1, 2) == 2\n1 failed, 1 passed in 0.03s', exit_code: 1, error: null }
+          emit(s, 'tool.complete', { tool_id: 'e2', name: 'terminal', args: tArgs, result: out, summary: '1 failed', duration_s: 0.8 })
+          addMessage(s, { role: 'tool', name: 'terminal', context: tArgs.command, args: tArgs, tool_call_id: 'e2' })
+          const answer = 'Patched the merge; one test still fails.'
+          await stream(s, answer)
+          addMessage(s, { role: 'assistant', text: answer })
+          Object.assign(s, { running: false, status: 'idle', inflight: '' })
+          emit(s, 'message.complete', { text: answer, status: 'complete' })
+        })()
+        return json(res, 200, { ok: true })
+      }
       case '/__mock/compact': {
         // Hermes compacts the context mid-turn and restates the running request as a user row.
         const s = findSession()
@@ -867,6 +897,27 @@ const server = http.createServer(async (req, res) => {
       totals: { total_input: sum('input_tokens'), total_output: sum('output_tokens'), total_cache_read: 0, total_reasoning: sum('reasoning_tokens'), total_estimated_cost: 0, total_actual_cost: 0, total_sessions: sum('sessions'), total_api_calls: sum('api_calls') },
       period_days: days,
     })
+  }
+  // Search across chats (FTS in Hermes): one hit per chat, snippet with >>> <<< around the match.
+  if (path === '/api/sessions/search' && req.method === 'GET') {
+    const q = (url.searchParams.get('q') || '').trim().toLowerCase()
+    const profile = url.searchParams.get('profile') || LAUNCH_PROFILE
+    if (!q) return json(res, 200, { results: [] })
+    const results = []
+    for (const s of state.sessions.values()) {
+      if (s.profile !== profile) continue
+      const m = s.messages.find((x) => (x.text || '').toLowerCase().includes(q))
+      const titleHit = (s.title || '').toLowerCase().includes(q)
+      if (!m && !titleHit) continue
+      let snippet = `Session title matched: ${q}`
+      if (m) {
+        const t = m.text
+        const i = t.toLowerCase().indexOf(q)
+        snippet = (i > 30 ? '...' : '') + t.slice(Math.max(0, i - 30), i) + '>>>' + t.slice(i, i + q.length) + '<<<' + t.slice(i + q.length, i + q.length + 60) + '...'
+      }
+      results.push({ id: s.storedId, session_id: s.storedId, title: s.title, snippet, role: m?.role ?? null, last_active: s.lastActive, session_started: s.startedAt, profile })
+    }
+    return json(res, 200, { results: results.slice(0, Number(url.searchParams.get('limit') || 20)) })
   }
   // Session list as the dashboard serves it (includes pinned).
   if (path === '/api/sessions' && req.method === 'GET') {
