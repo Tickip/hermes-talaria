@@ -17,6 +17,7 @@ import {
   uuid,
   type AuthProvider,
 } from '../core/api'
+import { silentCheckInterval } from '../core/pacing'
 import { Gateway, RpcError, type ConnectionState, type GatewayEvent, type ServerRequest } from '../core/rpc'
 import {
   addUserMessage,
@@ -368,8 +369,9 @@ export class AppState {
     }
     if (!chat.transcript.running) return
     const now = Date.now()
-    // A light check (no transcript): cheap even for huge chats.
-    if (now - this.lastChatEventAt > 10_000 && now - this.lastRejoin > 10_000) void this.join(true)
+    // A light check (no transcript): cheap even for huge chats. Spaced out as the silence grows.
+    const silent = now - this.lastChatEventAt
+    if (silent > 10_000 && now - this.lastRejoin > silentCheckInterval(silent)) void this.join(true)
   }
 
   // ── connection lifecycle ───────────────────────────────────────────

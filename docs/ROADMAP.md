@@ -48,6 +48,7 @@ Status: ☐ planned · ◐ in progress · ☑ done
 
 | Version | Change |
 |---|---|
+| 0.16.0 | Calmer checks on long silent turns: every 10 s for the first minute, then 30 s, 1 min, 2 min (about 100 checks in 3 hours instead of 1,080) |
 | 0.15.0 | Quote a selected part of any message; a notice when a chat is waiting on a background job Hermes will report back on |
 | 0.14.0 | Archive chats (and an Archived chats page to read or restore them); Branch from any reply into a new chat |
 | 0.13.0 | Search inside every chat's messages; file edits as collapsible diffs; tool calls with full command, output and exit code (collapsible); app lock with fingerprint/face/screen lock (Android 0.4.0) |

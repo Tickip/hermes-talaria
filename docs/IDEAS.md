@@ -16,12 +16,6 @@ Rough priority within each group: top first.
 - **"Last heard from Hermes" indicator.** If a chat gets nothing for a while
   during a turn, say so in the chat, so a frozen chat is obvious instead of
   looking normal.
-- **Calmer background checks in long turns.** Today, while a turn is running
-  and silent, Talaria asks Hermes for the chat's status every 10 seconds (to
-  catch missed updates). Back off as the silence grows (10 s → 30 s → 1 min →
-  2 min), still checking at once when the app or chat is reopened. Real updates
-  are pushed instantly either way; this only cuts redundant checks. App-side
-  only; it doesn't change what the AI does.
 
 ## Android
 
