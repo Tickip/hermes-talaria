@@ -8,6 +8,7 @@
   import Usage from './Usage.svelte'
   import Processes from './Processes.svelte'
   import Jobs from './Jobs.svelte'
+  import Archived from './Archived.svelte'
   import ShareSheet from './ShareSheet.svelte'
 
   onMount(() => {
@@ -61,6 +62,8 @@
     <Processes />
   {:else if app.route.view === 'jobs'}
     <Jobs />
+  {:else if app.route.view === 'archived'}
+    <Archived />
   {:else}
     <SessionList />
   {/if}

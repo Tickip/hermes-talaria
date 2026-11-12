@@ -6,26 +6,24 @@ what no longer appeals. When an idea gets built, move it to
 
 Rough priority within each group: top first.
 
-## Finding things
-
-- **Archive chats.** Hide finished chats from the list without deleting them.
-  Hermes already has an `archived` flag (the desktop uses it), so it would stay
-  in sync. Needs an "Archived" view to get them back.
-
 ## Working faster
 
 - **Saved prompts.** One-tap snippets for things typed often ("Reevaluate",
   "run it now", "check the nightly"), from a button next to the message box.
-- **Quote a message.** Long-press a reply and choose Quote: the passage goes
-  into the next message as "about this part: …".
-- **Branch a chat from a message.** Try another direction without losing the
-  original. Hermes has this built in (`session.branch`).
+- **Quote part of a reply.** Select a few words or lines in a reply and a
+  Quote button appears; just that selection goes into the message box as a
+  quote (> …), ready to ask about it. Whole-message quoting is the fallback
+  when nothing is selected.
 
 ## Trust
 
 - **"Last heard from Hermes" indicator.** If a chat gets nothing for a while
   during a turn, say so in the chat, so a frozen chat is obvious instead of
   looking normal.
+- **Show when a chat is waiting on a background job.** When Hermes has ended
+  its turn but a job it started with `notify_on_complete` is still running,
+  say so in the chat ("waiting for: nightly run, 42 min"), so it's clear Hermes
+  will come back by itself.
 - **Calmer background checks in long turns.** The longer a turn stays silent,
   the less often Talaria asks Hermes how it's going. Less battery and less load
   during multi-hour tool runs.

@@ -33,6 +33,7 @@
     {app.sessions.find((s) => s.id === storedId)?.pinned ? '📌 Unpin' : '📌 Pin to top'}
   </button>
   <button class="item" onclick={startRename}>✏️ Rename</button>
+  <button class="item" onclick={() => run(() => app.archiveChat(storedId))} data-testid="archive-chat">🗄 Archive</button>
   <button class="item danger" onclick={() => (mode = 'delete')}>🗑 Delete</button>
 {:else if mode === 'rename'}
   <form class="pad" onsubmit={(e) => { e.preventDefault(); void run(() => app.renameChat(storedId, name)) }}>

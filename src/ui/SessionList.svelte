@@ -95,6 +95,7 @@
     <button class="btn" onclick={() => { menuOpen = false; app.navigate('#/usage') }} data-testid="usage-link">📊 Usage</button>
     <button class="btn" onclick={() => { menuOpen = false; app.navigate('#/processes') }} data-testid="processes-link">⚙️ Processes</button>
     <button class="btn" onclick={() => { menuOpen = false; app.navigate('#/jobs') }} data-testid="jobs-link">⏰ Scheduled jobs</button>
+    <button class="btn" onclick={() => { menuOpen = false; app.navigate('#/archived') }} data-testid="archived-link">🗄 Archived chats</button>
     <button class="btn" onclick={() => { menuOpen = false; void app.logout() }}>Sign out</button>
   </div>
 {/if}

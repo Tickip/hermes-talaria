@@ -22,6 +22,18 @@
     }
   }
 
+  let branching = $state(false)
+  async function branch() {
+    branching = true
+    try {
+      await app.branchFrom(item.id)
+    } catch (e) {
+      app.flash((e as Error).message || 'Could not branch')
+    } finally {
+      branching = false
+    }
+  }
+
   let copied = $state(false)
   async function copyReply() {
     if (item.kind !== 'assistant') return
@@ -77,6 +89,9 @@
         {#if item.ts}<span class="time" data-testid="msg-time">{clockTime(item.ts)}</span>{/if}
         {#if parsed?.text}
           <button onclick={copyReply} data-testid="copy-reply">{copied ? 'Copied' : 'Copy'}</button>
+          {#if !running && app.chat?.liveId}
+            <button onclick={branch} disabled={branching} data-testid="branch-here" title="New chat with everything up to here">{branching ? 'Branching…' : 'Branch'}</button>
+          {/if}
         {/if}
       </div>
     {/if}

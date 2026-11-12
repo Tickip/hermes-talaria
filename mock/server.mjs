@@ -354,6 +354,18 @@ const methods = {
     if (!s) throw rpcError(4007, 'session not found')
     return { events: [], latest_seq: 0, truncated: false, count: 0, epoch: 1, open_requests: [...s.open.values()].map((r) => ({ id: r.id, method: r.method, params: r.params })) }
   },
+  // Copy the chat's first `count` visible messages into a new chat (Hermes: methods_session_branch).
+  'session.branch': (ws, p) => {
+    const s = state.live.get(p.session_id)
+    if (!s) throw rpcError(4007, 'session not found')
+    let visible = s.messages.filter((m) => (m.role === 'user' || m.role === 'assistant') && String(m.text || '').trim())
+    if (!visible.length) throw rpcError(4008, 'nothing to branch — send a message first')
+    if (Number.isInteger(p.count) && p.count > 0) visible = visible.slice(0, p.count)
+    const title = p.name || `${s.title || 'Chat'} (branch)`
+    const b = goLive(newSession(title, visible.map((m) => ({ role: m.role, text: m.text })), s.profile))
+    broadcast('sessions.changed', {})
+    return { session_id: b.liveId, stored_session_id: b.storedId, title, parent: s.storedId, message_count: visible.length, messages: b.messages }
+  },
   'session.active_list': () => ({
     sessions: [...state.live.values()].map((s) => ({ id: s.liveId, session_key: s.storedId, status: s.status, title: s.title, last_active: s.lastActive, message_count: s.messages.length, model: 'mock', preview: '', started_at: s.startedAt, current: false })),
   }),
@@ -924,11 +936,15 @@ const server = http.createServer(async (req, res) => {
     const profile = url.searchParams.get('profile') || LAUNCH_PROFILE
     const limit = Number(url.searchParams.get('limit') || 20)
     const offset = Number(url.searchParams.get('offset') || 0)
-    const all = [...state.sessions.values()].filter((s) => s.profile === profile).sort((a, b) => b.lastActive - a.lastActive)
+    const archived = url.searchParams.get('archived') || 'exclude'
+    const all = [...state.sessions.values()].filter((s) => s.profile === profile)
+      .filter((s) => (archived === 'include' ? true : archived === 'only' ? !!s.archived : !s.archived))
+      .sort((a, b) => b.lastActive - a.lastActive)
     const page = all.slice(offset, offset + limit).map((s) => ({
       id: s.storedId, title: s.title || null, preview: s.messages.find((m) => m.role === 'user')?.text ?? '',
       started_at: s.startedAt, last_active: s.lastActive, message_count: s.messages.length, source: 'tui', pinned: s.pinned,
       unread: s.lastRead != null && s.lastActive > s.lastRead,
+      archived: !!s.archived,
     }))
     return json(res, 200, { sessions: page, total: all.length, limit, offset })
   }
@@ -945,6 +961,7 @@ const server = http.createServer(async (req, res) => {
       if (typeof body.pinned === 'boolean') s.pinned = body.pinned
       // Read-state watermark (Hermes: last_read_at; NULL = never tracked = read).
       if (typeof body.unread === 'boolean') s.lastRead = body.unread ? 0 : now()
+      if (typeof body.archived === 'boolean') s.archived = body.archived
       s.rev += 1
       broadcast('sessions.changed', {})
       return json(res, 200, { ok: true, title: s.title })

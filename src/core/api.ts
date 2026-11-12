@@ -313,6 +313,19 @@ export async function searchChats(q: string, profile: string | null, limit = 30)
   })).filter((r) => r.id)
 }
 
+/** Hide a chat from the list without deleting it (Hermes's archived flag, shared with the desktop). */
+export async function setSessionArchived(id: string, archived: boolean, profile: string | null): Promise<void> {
+  await patchSession(id, { archived }, profile, archived ? 'Archiving chat' : 'Restoring chat')
+}
+
+/** Archived chats only, newest activity first. */
+export async function listArchivedSessions(profile: string | null): Promise<StoredSessionRow[]> {
+  const q = new URLSearchParams({ limit: '100', offset: '0', order: 'recent', archived: 'only', ...(profile ? { profile } : {}) })
+  const res = await api(`/api/sessions?${q}`)
+  const page = await jsonOrThrow<{ sessions: StoredSessionRow[] }>(res, 'Loading archived chats')
+  return page.sessions ?? []
+}
+
 /** Hermes's read-state watermark (shared with the desktop app): read = no dot until new activity. */
 export async function setSessionUnread(id: string, unread: boolean, profile: string | null): Promise<void> {
   await patchSession(id, { unread }, profile, unread ? 'Marking unread' : 'Marking read')

@@ -12,7 +12,9 @@ import {
   pinSession,
   listStoredSessions,
   setSessionUnread,
+  setSessionArchived,
   deleteSession,
+  uuid,
   type AuthProvider,
 } from '../core/api'
 import { Gateway, RpcError, type ConnectionState, type GatewayEvent, type ServerRequest } from '../core/rpc'
@@ -218,12 +220,13 @@ function loadSettings(): Settings {
   return { ...DEFAULT_SETTINGS }
 }
 
-type Route = { view: 'list' } | { view: 'usage' } | { view: 'processes' } | { view: 'jobs' } | { view: 'chat'; storedId: string | null }
+type Route = { view: 'list' } | { view: 'usage' } | { view: 'processes' } | { view: 'jobs' } | { view: 'archived' } | { view: 'chat'; storedId: string | null }
 
 function parseRoute(hash: string): Route {
   if (hash === '#/usage') return { view: 'usage' }
   if (hash === '#/processes') return { view: 'processes' }
   if (hash === '#/jobs') return { view: 'jobs' }
+  if (hash === '#/archived') return { view: 'archived' }
   const m = hash.match(/^#\/s\/(.+)$/)
   if (m) return { view: 'chat', storedId: decodeURIComponent(m[1]) }
   if (hash === '#/new') return { view: 'chat', storedId: null }
@@ -1530,6 +1533,44 @@ export class AppState {
     await pinSession(storedId, next, this.profile)
     if (row) row.pinned = next
     this.scheduleSessionsRefresh()
+  }
+
+  /** Archive (hide from the list) or restore a chat. Opening an archived chat still works. */
+  async archiveChat(storedId: string, archived = true) {
+    await setSessionArchived(storedId, archived, this.profile)
+    if (archived) this.sessions = this.sessions.filter((s) => s.id !== storedId)
+    if (archived && this.chat?.storedId === storedId) this.navigate('#/')
+    this.flash(archived ? 'Archived. Find it under ⋮ → Archived chats.' : 'Restored to the chat list')
+    this.scheduleSessionsRefresh()
+  }
+
+  /**
+   * A new chat with this chat's messages up to and including `itemId`; the
+   * original stays as it is. Hermes copies the first N messages that have text
+   * (yours and its replies), so N is counted the same way here.
+   */
+  async branchFrom(itemId: string) {
+    const chat = this.chat
+    if (!chat?.liveId) throw new Error('Open the chat first')
+    const items = chat.transcript.items
+    const at = items.findIndex((i) => i.id === itemId)
+    if (at < 0) throw new Error('That message is no longer here')
+    const counted = (i: (typeof items)[number]) =>
+      i.kind === 'user' || (i.kind === 'assistant' && !!i.text.trim()) || (i.kind === 'notice' && !!i.compacted)
+    const count = items.slice(0, at + 1).filter(counted).length
+    const res = await this.gw.request<{ stored_session_id: string; title?: string; messages?: { role: string; text?: string }[] }>(
+      'session.branch',
+      { session_id: chat.liveId, count, idempotency_key: uuid() },
+      60_000,
+    )
+    // Check the copy ends where it should (Hermes and the screen can count a hidden row differently).
+    const target = items[at]
+    const last = res.messages?.filter((m) => (m.text ?? '').trim()).pop()
+    const want = target.kind === 'user' || target.kind === 'assistant' ? target.text.trim().slice(0, 60) : ''
+    const ok = !want || !last || (last.text ?? '').includes(want.slice(0, 40))
+    this.scheduleSessionsRefresh()
+    this.navigate(`#/s/${encodeURIComponent(res.stored_session_id)}`)
+    this.flash(ok ? `Branched into "${res.title || 'a new chat'}". The original is unchanged.` : 'Branched, but it may start a message earlier or later than the one you picked.')
   }
 
   async deleteChat(storedId: string) {
