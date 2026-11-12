@@ -83,6 +83,51 @@
   }
   let pinRequest = $state(0)
 
+  // "running 42 min" on the waiting-job notice, updated every half minute.
+  let now = $state(Date.now())
+  $effect(() => {
+    const t = setInterval(() => (now = Date.now()), 30_000)
+    return () => clearInterval(t)
+  })
+  function ago(startedAt: number): string {
+    const m = Math.max(0, Math.round((now - startedAt) / 60_000))
+    if (m < 1) return 'under a minute'
+    if (m < 90) return `${m} min`
+    return `${(m / 60).toFixed(1)} h`
+  }
+
+  // ── quote a selection ──
+  let selection = $state('')
+  let clearTimer: ReturnType<typeof setTimeout> | null = null
+  function onSelection() {
+    const sel = document.getSelection()
+    const text = sel?.toString().trim() ?? ''
+    const node = sel?.anchorNode
+    const el = node ? (node.nodeType === 1 ? (node as Element) : node.parentElement) : null
+    const inChat = !!el?.closest('[data-testid=transcript] .row')
+    if (text && inChat) {
+      if (clearTimer) clearTimeout(clearTimer)
+      clearTimer = null
+      selection = text.slice(0, 4000)
+    } else if (selection && !clearTimer) {
+      // Let a tap on the Quote button land before it disappears (tapping can clear the selection first).
+      clearTimer = setTimeout(() => {
+        selection = ''
+        clearTimer = null
+      }, 600)
+    }
+  }
+  $effect(() => {
+    document.addEventListener('selectionchange', onSelection)
+    return () => document.removeEventListener('selectionchange', onSelection)
+  })
+  function quote() {
+    if (!selection) return
+    app.quoteDraft = selection
+    selection = ''
+    document.getSelection()?.removeAllRanges()
+  }
+
   const myPrompts = $derived(app.prompts.filter((p) => chat.liveId && p.sessionId === chat.liveId))
   const otherWaiting = $derived(
     app.waitingStoredIds().filter((id) => id !== chat.storedId && app.liveFor(id)?.id !== chat.liveId),
@@ -183,6 +228,16 @@
   </div>
 {/if}
 
+{#if chat.waitingJobs.length && !chat.transcript.running}
+  <button class="banner job" onclick={() => (sheet = 'processes')} data-testid="waiting-job">
+    <span class="job-text">
+      ⏳ Hermes will pick this chat back up when {chat.waitingJobs.length === 1 ? 'this job finishes' : `these ${chat.waitingJobs.length} jobs finish`}:
+      <code>{chat.waitingJobs[0].command}</code>
+      <span class="job-dim">· running {ago(chat.waitingJobs[0].startedAt)}</span>
+    </span>
+  </button>
+{/if}
+
 {#if otherWaiting.length}
   <button class="banner" onclick={() => app.navigate(`#/s/${encodeURIComponent(otherWaiting[0])}`)} data-testid="other-waiting">
     ⚠️ Hermes is waiting for you in {otherWaiting.length === 1 ? 'another chat' : `${otherWaiting.length} other chats`} →
@@ -217,6 +272,12 @@
   </div>
 {/if}
 
+{#if selection}
+  <div class="quote-bar">
+    <button class="quote-btn" onpointerdown={(e) => e.preventDefault()} onclick={quote} data-testid="quote-selection">❝ Quote selection</button>
+  </div>
+{/if}
+
 <Composer
   running={chat.transcript.running}
   draftKey={chat.storedId ?? `new:${app.profile ?? ''}`}
@@ -230,6 +291,12 @@
   .menu input { width: 20px; height: 20px; }
   .menu-item { text-align: left; border: 0; background: transparent; min-height: 40px; padding: 0; font-size: 15px; color: var(--text); overflow-wrap: anywhere; }
   .warn { color: var(--warn); }
+  .banner.job { background: color-mix(in srgb, var(--accent) 12%, var(--bg-raised)); border-color: color-mix(in srgb, var(--accent) 40%, transparent); font-size: 14px; }
+  .job-text { min-width: 0; overflow-wrap: anywhere; }
+  .job-text code { font-family: var(--mono); font-size: 13px; }
+  .job-dim { color: var(--text-dim); white-space: nowrap; }
+  .quote-bar { display: flex; justify-content: center; padding: 6px 8px 0; }
+  .quote-btn { border: 1px solid var(--border); background: var(--bg-raised); color: var(--text); border-radius: 999px; padding: 8px 16px; min-height: 40px; font-size: 14px; box-shadow: 0 4px 14px rgba(0,0,0,.25); }
   .qsheet { padding: 4px 16px 16px; display: flex; flex-direction: column; gap: 10px; }
   .qsheet p { margin: 0; color: var(--text-dim); font-size: 14px; line-height: 1.45; }
   .qsheet b { color: var(--text); }

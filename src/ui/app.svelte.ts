@@ -81,6 +81,8 @@ export interface BgProcess {
   output_preview?: string
   exit_code?: number | null
   completion_reason?: string | null
+  notify_on_complete?: boolean | null
+  watch_patterns?: string[] | null
 }
 
 /** Background processes of one running chat. */
@@ -124,6 +126,8 @@ export interface ChatState {
   slow: boolean
   /** Background processes still running in this chat (0 when none or unknown). */
   runningProcs: number
+  /** Background jobs that will wake this chat when they finish (notify_on_complete). */
+  waitingJobs: { command: string; startedAt: number }[]
   /** A turn finished but its saved version hasn't been loaded yet (retried until it is). */
   needsSync: boolean
 }
@@ -440,7 +444,14 @@ export class AppState {
     try {
       const res = await this.gw.request<{ processes?: BgProcess[] }>('process.list', { session_id: liveId }, 15_000)
       const list = res.processes ?? []
-      if (this.chat?.liveId === liveId) this.chat.runningProcs = list.filter((p) => p.status === 'running').length
+      if (this.chat?.liveId === liveId) {
+        const running = list.filter((p) => p.status === 'running')
+        this.chat.runningProcs = running.length
+        // Jobs Hermes will report back on: when one finishes, Hermes starts a turn in this chat by itself.
+        this.chat.waitingJobs = running
+          .filter((p) => p.notify_on_complete === true || (Array.isArray(p.watch_patterns) && p.watch_patterns.length > 0))
+          .map((p) => ({ command: p.command, startedAt: Date.now() - (p.uptime_seconds ?? 0) * 1000 }))
+      }
       return list
     } catch (e) {
       this.noteProcessError(e)
@@ -555,6 +566,9 @@ export class AppState {
     this.navigate(storedId ? `#/s/${encodeURIComponent(storedId)}` : '#/new')
   }
 
+  /** Text to add to the message box as a quote (from a selection in the chat). */
+  quoteDraft = $state<string | null>(null)
+
   /** Opening a chat from a search: start its in-chat search with this text. */
   pendingChatSearch = $state<string | null>(null)
 
@@ -594,6 +608,7 @@ export class AppState {
       slow: false,
       needsSync: false,
       runningProcs: 0,
+      waitingJobs: [],
     }
     if (storedId && this.conn === 'open') void this.join(false)
   }

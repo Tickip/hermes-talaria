@@ -134,6 +134,21 @@
     })
   })
 
+  // A quoted selection from the chat: added as "> …" lines, ready for your question.
+  $effect(() => {
+    const q = app.quoteDraft
+    if (q === null) return
+    app.quoteDraft = null
+    const quoted = q.replace(/\r\n/g, '\n').split('\n').map((l) => `> ${l}`.trimEnd()).join('\n')
+    text = text.trim() ? `${text.trimEnd()}\n\n${quoted}\n\n` : `${quoted}\n\n`
+    saveDraft()
+    queueMicrotask(() => {
+      autosize()
+      ta?.focus()
+      ta?.setSelectionRange(text.length, text.length)
+    })
+  })
+
   // A command (e.g. /undo) can ask to put text into the box.
   $effect(() => {
     const p = app.prefill

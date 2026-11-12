@@ -48,6 +48,7 @@ Status: ☐ planned · ◐ in progress · ☑ done
 
 | Version | Change |
 |---|---|
+| 0.15.0 | Quote a selected part of any message; a notice when a chat is waiting on a background job Hermes will report back on |
 | 0.14.0 | Archive chats (and an Archived chats page to read or restore them); Branch from any reply into a new chat |
 | 0.13.0 | Search inside every chat's messages; file edits as collapsible diffs; tool calls with full command, output and exit code (collapsible); app lock with fingerprint/face/screen lock (Android 0.4.0) |
 | 0.12.2 | A new chat no longer starts with the text of the last new chat you sent |
