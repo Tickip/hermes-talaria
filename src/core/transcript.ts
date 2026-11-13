@@ -18,6 +18,11 @@ export interface UserItem {
   files?: string[]
   /** Unix seconds. */
   ts?: number
+  /**
+   * Not typed by you: Hermes woke the chat itself (a background job finished,
+   * a delegation came back). Still the start of the turn it triggered.
+   */
+  system?: { title: string }
 }
 
 export interface AssistantItem {
@@ -175,6 +180,23 @@ export function stripRestated(text: string): { text: string; restated: boolean }
   return { text: end >= 0 ? t.slice(end + 1).trim() : t, restated: true }
 }
 
+const SYSTEM_KINDS = new Set(['process_complete', 'async_delegation_complete'])
+
+/** A short title for a message Hermes sent itself when a background job finished ('' when it isn't one). */
+export function systemWakeTitle(text: string, displayKind?: string | null, displayText?: string | null): string {
+  const t = text.trimStart()
+  if (!SYSTEM_KINDS.has(displayKind ?? '') && !t.startsWith('[IMPORTANT: Background process') && !t.startsWith('[IMPORTANT: Async delegation') && !t.startsWith('[IMPORTANT: Delegat')) return ''
+  if (displayText && displayText.trim()) return displayText.trim()
+  const head = t.split('\n')[0]
+  const cmd = (t.match(/^Command:\s*(.+)$/m)?.[1] ?? '').trim()
+  const exit = head.match(/exit code (-?\d+)/)?.[1]
+  const outcome = /completed normally/.test(head) ? 'Finished' : /killed|terminated/i.test(head) ? 'Terminated' : /matched watch pattern/.test(head) ? 'Matched' : 'Failed'
+  const exitNote = exit && exit !== '0' && outcome === 'Failed' ? ` (exit ${exit})` : ''
+  const short = cmd.length > 80 ? cmd.slice(0, 77) + '...' : cmd
+  if (head.includes('Background process')) return `Background Process ${outcome}${exitNote}${short ? `: ${short}` : ''}`
+  return head.replace(/^\[IMPORTANT:\s*/, '').replace(/\]$/, '').slice(0, 120)
+}
+
 export function fromHistory(messages: HistoryMessage[]): Item[] {
   const items: Item[] = []
   messages.forEach((m, index) => {
@@ -192,6 +214,11 @@ export function fromHistory(messages: HistoryMessage[]): Item[] {
         ...(files.length ? { files } : {}),
         ...(m.row_id != null ? { rowId: m.row_id } : {}),
         ...(m.display_kind === 'steer' ? { steer: true } : {}),
+        ...((): { system?: { title: string } } => {
+          const meta = m.display_metadata as Record<string, unknown> | undefined
+          const title = systemWakeTitle(textOf(m), m.display_kind, typeof meta?.display_text === 'string' ? meta.display_text : null)
+          return title ? { system: { title } } : {}
+        })(),
         ...(typeof m.timestamp === 'number' ? { ts: m.timestamp } : {}),
       })
     } else if (m.role === 'assistant') {
@@ -626,4 +653,60 @@ export function inflightRemainder(items: Item[], inflight: string): string {
     if (infN.startsWith(prefix)) return inflight.slice(rawIndexAfterNorm(inflight, prefix.length))
   }
   return ''
+}
+
+// ── grouped tool calls (display only) ──────────────────────────────────
+
+/** A tool call in a group, with the thinking that led to it. */
+export interface GroupedTool {
+  tool: ToolItem
+  thinking: string
+}
+
+export type DisplayBlock =
+  | { type: 'item'; item: Item }
+  | { type: 'group'; id: string; tools: GroupedTool[]; /** Thinking after the last call, still going. */ pendingThinking: string }
+
+const thinkingOnly = (i: Item): i is AssistantItem => i.kind === 'assistant' && !i.text.trim() && !!i.reasoning.trim()
+
+/**
+ * Two or more tool calls in a row (with only thinking between them) become one
+ * card; a single call stays on its own. A group ends where Hermes writes text,
+ * at a message from you, or at a note. Thinking before a call is folded into
+ * that call; thinking after the last call stays outside unless the turn is
+ * still going (then it's the group's "thinking…" line).
+ */
+export function groupForDisplay(items: Item[], running: boolean): DisplayBlock[] {
+  const out: DisplayBlock[] = []
+  let i = 0
+  while (i < items.length) {
+    // A run: [thinking]* tool ([thinking]* tool)* [thinking]*
+    let j = i
+    const tools: GroupedTool[] = []
+    let thinking: string[] = []
+    let lastToolEnd = i
+    while (j < items.length) {
+      const it = items[j]
+      if (thinkingOnly(it)) thinking.push(it.reasoning.trim())
+      else if (it.kind === 'tool') {
+        tools.push({ tool: it, thinking: thinking.join('\n\n') })
+        thinking = []
+        lastToolEnd = j + 1
+      } else break
+      j++
+    }
+    if (tools.length >= 2) {
+      const trailingIsLast = j >= items.length
+      const pending = running && trailingIsLast ? thinking.join('\n\n') : ''
+      out.push({ type: 'group', id: `group-${tools[0].tool.id}`, tools, pendingThinking: pending })
+      // Thinking after the last call that wasn't absorbed is shown as usual.
+      const after = pending ? j : lastToolEnd
+      for (let k = after; k < j; k++) out.push({ type: 'item', item: items[k] })
+      i = j
+    } else {
+      out.push({ type: 'item', item: items[i] })
+      i++
+    }
+  }
+  return out
 }

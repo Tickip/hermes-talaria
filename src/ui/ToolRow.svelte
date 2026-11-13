@@ -8,9 +8,23 @@
   import { diffsFor, isEditTool, parseResult } from '../core/diff'
   import { formatDuration, copyText } from './format'
   import DiffView from './DiffView.svelte'
+  import { app } from './app.svelte'
   import Subagents from './Subagents.svelte'
 
-  let { tool }: { tool: ToolItem } = $props()
+  let {
+    tool,
+    compact = false,
+    rowHeight = 40,
+    thinking = '',
+  }: {
+    tool: ToolItem
+    /** Inside a grouped card: no frame of its own, slimmer row. */
+    compact?: boolean
+    rowHeight?: number
+    /** What Hermes thought just before this call (shown first when opened). */
+    thinking?: string
+  } = $props()
+  const showThink = $derived(!!thinking.trim() && app.settings.showThinking)
   let open = $state(false)
   let showRaw = $state(false)
   let fullOutput = $state(false)
@@ -64,11 +78,12 @@
   }
 </script>
 
-<div class="tool" class:error={tool.status === 'error'} data-testid="tool-row">
-  <button class="head" onclick={() => (open = !open)} aria-expanded={open}>
+<div class="tool" class:compact class:open class:error={tool.status === 'error'} data-testid="tool-row" data-item-id={compact ? tool.id : undefined}>
+  <button class="head" style:min-height={`${rowHeight}px`} onclick={() => (open = !open)} aria-expanded={open}>
     <span class="state">
       {#if tool.status === 'running'}<span class="spinner"></span>{:else if tool.status === 'error'}✗{:else}✓{/if}
     </span>
+    {#if compact}<span class="think" title={showThink ? 'Hermes thought before this call' : undefined} data-testid={showThink ? 'tool-thought' : undefined}>{showThink ? '💭' : ''}</span>{/if}
     <span class="name">{tool.name}</span>
     {#if editLabel}
       <span class="ctx mono">{editLabel}</span>
@@ -76,7 +91,7 @@
     {:else if tool.subagents?.length}
       <span class="ctx" data-testid="subagent-counts">{subCounts}</span>
     {:else}
-      <span class="ctx">{tool.context || tool.summary}{#if tool.context && tool.summary && tool.summary !== tool.context}<span class="sum"> · {tool.summary}</span>{/if}</span>
+      <span class="ctx">{tool.context || tool.summary}{#if tool.context && tool.summary && tool.summary !== tool.context}<span class="sum">{' · ' + tool.summary}</span>{/if}</span>
     {/if}
     {#if exitCode !== null && exitCode !== 0}<span class="code bad">exit {exitCode}</span>{/if}
     {#if tool.durationS != null}<span class="dur">{formatDuration(tool.durationS)}</span>{/if}
@@ -90,6 +105,12 @@
 
   {#if open}
     <div class="body" data-testid="tool-body">
+      {#if showThink}
+        <div class="sec">
+          <div class="label">Thinking</div>
+          <div class="thought" data-testid="tool-thinking">{thinking}</div>
+        </div>
+      {/if}
       {#each diffs as d, i (i)}
         <DiffView diff={d} />
       {/each}
@@ -149,7 +170,11 @@
 <style>
   .tool { border: 1px solid var(--border); border-radius: 10px; background: var(--bg-sunken); font-size: 13px; min-width: 0; }
   .tool.error { border-color: color-mix(in srgb, var(--danger) 50%, var(--border)); }
-  .head { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent; padding: 8px 10px; min-height: 40px; text-align: left; }
+  .head { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent; padding: 0 10px; min-height: 40px; text-align: left; }
+  .tool.compact { border: 0; border-radius: 0; background: transparent; }
+  .tool.compact.open { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+  .think { width: 16px; flex: none; text-align: center; font-size: 12px; opacity: .85; }
+  .thought { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-dim); font-size: 13px; line-height: 1.45; border-left: 2px solid var(--border); padding-left: 10px; max-height: 40vh; overflow-y: auto; }
   .state { width: 16px; text-align: center; color: var(--ok); flex: none; }
   .error .state { color: var(--danger); }
   .name { font-family: var(--mono); font-weight: 600; white-space: nowrap; }

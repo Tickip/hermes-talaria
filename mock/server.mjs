@@ -774,6 +774,25 @@ const server = http.createServer(async (req, res) => {
         settle(s, req.id, req.method === 'approval' ? { choice: 'once' } : { answers: { q1: 'red' } })
         return json(res, 200, { ok: true })
       }
+      case '/__mock/wake': {
+        // A background job finished: Hermes starts a turn in the chat with a notification it wrote itself.
+        const s = findSession()
+        if (!s) return json(res, 404, { detail: 'no session' })
+        goLive(s)
+        const text = '[IMPORTANT: Background process proc_16fa completed normally (exit code 0).\nCommand: cd ~/work && timeout 600 python3 -m pytest tests/test_levels.py -q 2>&1 | tail -15\nOutput:\nNo module named pytest\n]'
+        addMessage(s, { role: 'user', text, display_kind: 'process_complete', display_metadata: { display_text: 'Background Process Finished: cd ~/work && timeout 600 python3 -m pytest tests/test_levels.py -q 2>&1 | tail -15' } })
+        Object.assign(s, { inflightUser: text, running: true, status: 'working', inflight: '' })
+        emit(s, 'status.update', { kind: 'process', text: 'Background Process Finished' })
+        emit(s, 'message.start', {})
+        void (async () => {
+          const answer = 'The test run finished, but pytest is not installed in that environment.'
+          await stream(s, answer)
+          addMessage(s, { role: 'assistant', text: answer })
+          Object.assign(s, { running: false, status: 'idle', inflight: '' })
+          emit(s, 'message.complete', { text: answer, status: 'complete' })
+        })()
+        return json(res, 200, { ok: true })
+      }
       case '/__mock/review': {
         // Hermes's after-reply self-improvement review saved something.
         const s = findSession()
@@ -847,6 +866,8 @@ const server = http.createServer(async (req, res) => {
           emit(s, 'tool.complete', { tool_id: 'e1', name: 'patch', args: pArgs, result: { success: true, diff }, summary: 'patched', duration_s: 0.1 })
           addMessage(s, { role: 'tool', name: 'patch', context: pArgs.path, args: pArgs, tool_call_id: 'e1', content: JSON.stringify({ success: true, diff }) })
           const tArgs = { command: 'pytest -q tests/test_merge.py' }
+          emit(s, 'reasoning.delta', { text: 'The patch is in; run the merge tests to check it.' })
+          addMessage(s, { role: 'assistant', text: '', reasoning: 'The patch is in; run the merge tests to check it.' })
           emit(s, 'tool.start', { tool_id: 'e2', name: 'terminal', context: tArgs.command, args: tArgs })
           await sleep(200)
           const out = { output: 'F.\n=== FAILURES ===\ntest_merge_prefers_b: assert merge(1, 2) == 2\n1 failed, 1 passed in 0.03s', exit_code: 1, error: null }

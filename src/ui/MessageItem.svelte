@@ -46,7 +46,13 @@
   const parsed = $derived(item.kind === 'assistant' ? extractMedia(item.text) : null)
 </script>
 
-{#if item.kind === 'user'}
+{#if item.kind === 'user' && item.system}
+  <details class="wake" data-testid="job-wake">
+    <summary><span class="wake-icon">⚙</span><span class="wake-title">{item.system.title}</span>{#if item.ts}<span class="time">{clockTime(item.ts)}</span>{/if}</summary>
+    <div class="wake-label">What Hermes was told</div>
+    <pre class="wake-text">{item.text}</pre>
+  </details>
+{:else if item.kind === 'user'}
   <div class="user" class:steer={item.steer} data-testid="msg-user">
     {#if item.steer}<div class="steer-label">↪ correction</div>{/if}
     {#if item.images?.length}
@@ -138,6 +144,13 @@
   .review { align-self: center; max-width: 92%; display: flex; flex-direction: column; gap: 2px; text-align: center; padding: 6px 12px; border-radius: 10px; border: 1px dashed color-mix(in srgb, var(--accent) 45%, var(--border)); background: color-mix(in srgb, var(--accent) 7%, transparent); }
   .review-label { font-size: 12px; color: var(--text-faint); }
   .review-text { font-size: 13px; color: var(--text-dim); overflow-wrap: anywhere; }
+  .wake { align-self: stretch; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-sunken); font-size: 13px; }
+  .wake summary { display: flex; align-items: center; gap: 8px; padding: 8px 10px; cursor: pointer; list-style: none; }
+  .wake summary::-webkit-details-marker { display: none; }
+  .wake-icon { color: var(--accent); }
+  .wake-title { flex: 1; min-width: 0; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12px; }
+  .wake-label { padding: 0 10px; font-size: 12px; color: var(--text-faint); }
+  .wake-text { margin: 4px 10px 10px; padding: 8px; background: var(--code-bg); border-radius: 6px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow-y: auto; }
   .notice { align-self: center; font-size: 13px; color: var(--text-dim); text-align: center; padding: 4px 10px; }
   .notice.error { color: var(--danger); }
 </style>

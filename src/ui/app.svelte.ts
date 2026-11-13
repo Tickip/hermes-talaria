@@ -30,6 +30,7 @@ import {
   uniqueIds,
   lastUserIndex,
   stripRestated,
+  systemWakeTitle,
   mergeSubagentList,
   type HistoryMessage,
   type Transcript,
@@ -1118,7 +1119,8 @@ export class AppState {
       if (user && (!lastUser || lastUser.kind !== 'user' || lastUser.text.trim() !== user)) {
         // Put the prompt where that turn began, ahead of anything it already streamed.
         const at = chat.remoteTurnAt ?? t.items.length
-        const row = { kind: 'user' as const, id: `remote-u-${Date.now()}`, text: user, ts: Date.now() / 1000 }
+        const wake = systemWakeTitle(user)
+        const row = { kind: 'user' as const, id: `remote-u-${Date.now()}`, text: user, ts: Date.now() / 1000, ...(wake ? { system: { title: wake } } : {}) }
         t.items.splice(Math.min(at, t.items.length), 0, row)
       }
       chat.remoteTurnAt = null

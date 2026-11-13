@@ -11,7 +11,8 @@
    * while pinned (or on an explicit user action).
    */
   import { tick, untrack } from 'svelte'
-  import { lastUserIndex, type Item } from '../core/transcript'
+  import { groupForDisplay, lastUserIndex, type DisplayBlock, type Item } from '../core/transcript'
+  import ToolGroup from './ToolGroup.svelte'
   import MessageItem from './MessageItem.svelte'
   import { app } from './app.svelte'
 
@@ -58,6 +59,44 @@
   })
   const visible = $derived(items.slice(Math.max(0, start)))
   const lastUserId = $derived(items[lastUserIndex(items)]?.id)
+  // Runs of tool calls (with the thinking between them) become one card each; tools hidden = no grouping.
+  // Grouping reads every row; to keep big chats fast it only *re-runs* when the list itself changes or
+  // something in the last stretch changes (where live updates land), not on every field anywhere.
+  // Blocks are reused when nothing about them changed, so a long chat only redraws what's new.
+  const itemBlocks = new WeakMap<Item, DisplayBlock>()
+  let groupBlocks = new Map<string, DisplayBlock>()
+  function stable(b: DisplayBlock): DisplayBlock {
+    if (b.type === 'item') {
+      const prev = itemBlocks.get(b.item)
+      if (prev) return prev
+      itemBlocks.set(b.item, b)
+      return b
+    }
+    const prev = groupBlocks.get(b.id)
+    if (
+      prev && prev.type === 'group' && prev.pendingThinking === b.pendingThinking && prev.tools.length === b.tools.length &&
+      prev.tools.every((t, i) => t.tool === b.tools[i].tool && t.thinking === b.tools[i].thinking)
+    ) return prev
+    return b
+  }
+  const blocks = $derived.by(() => {
+    const v = visible
+    const isRunning = running
+    const grouping = app.settings.showTools
+    if (grouping) {
+      for (let k = Math.max(0, v.length - 40); k < v.length; k++) {
+        const it = v[k]
+        if (it.kind === 'assistant') void (it.text.length + it.reasoning.length)
+        else if (it.kind === 'tool') void it.status
+      }
+    }
+    return untrack(() => {
+      const raw: DisplayBlock[] = grouping ? groupForDisplay(v, isRunning) : v.map((item) => ({ type: 'item' as const, item }))
+      const out = raw.map(stable)
+      groupBlocks = new Map(out.filter((b) => b.type === 'group').map((b) => [(b as { id: string }).id, b]))
+      return out
+    })
+  })
 
   function distanceFromBottom() {
     return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
@@ -169,10 +208,14 @@
     {#if start > 0}
       <div class="older">Loading earlier messages…</div>
     {/if}
-    {#each visible as item (item.id)}
-      {#if !(item.kind === 'tool' && !app.settings.showTools)}
-        <div class="row" class:hit={focus?.id === item.id} data-item-id={item.id}>
-          <MessageItem {item} isLastUser={item.id === lastUserId} {running} />
+    {#each blocks as block (block.type === 'group' ? block.id : block.item.id)}
+      {#if block.type === 'group'}
+        <div class="row" class:hit={!!focus && block.tools.some((t) => t.tool.id === focus.id)} data-group-id={block.id}>
+          <ToolGroup tools={block.tools} pendingThinking={block.pendingThinking} />
+        </div>
+      {:else if !(block.item.kind === 'tool' && !app.settings.showTools)}
+        <div class="row" class:hit={focus?.id === block.item.id} data-item-id={block.item.id}>
+          <MessageItem item={block.item} isLastUser={block.item.id === lastUserId} {running} />
         </div>
       {/if}
     {/each}
