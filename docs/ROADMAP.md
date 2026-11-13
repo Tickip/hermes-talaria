@@ -48,6 +48,7 @@ Status: ☐ planned · ◐ in progress · ☑ done
 
 | Version | Change |
 |---|---|
+| 0.18.0 | What Hermes learned after a reply (skills/memory saved by its self-improvement review) shows as a note after that reply, kept on the device; Hermes's status notices show at the top of the chat |
 | 0.17.0 | Subagents: each delegated task shows live in its delegate card (goal, what it's doing, time, tools), with its summary and changed files, a link to its own chat and a Stop button; running ones come back after a reload |
 | 0.16.0 | Calmer checks on long silent turns: every 10 s for the first minute, then 30 s, 1 min, 2 min (about 100 checks in 3 hours instead of 1,080) |
 | 0.15.0 | Quote a selected part of any message; a notice when a chat is waiting on a background job Hermes will report back on |

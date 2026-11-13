@@ -77,6 +77,28 @@ export interface NoticeItem {
   command?: string
   /** Hermes's compaction restatement, shown as a quiet note. */
   compacted?: boolean
+  /** What Hermes's after-reply review saved (skills, memory). */
+  review?: boolean
+  /** When it happened (Unix seconds), for placing it in the chat. */
+  ts?: number
+}
+
+/** A review summary placed after the last message that came before it (by time). */
+export function withReviews(items: Item[], reviews: { text: string; at: number }[]): Item[] {
+  if (!reviews.length) return items
+  const out = [...items]
+  for (const r of [...reviews].sort((a, b) => b.at - a.at)) {
+    let at = -1
+    out.forEach((it, i) => {
+      const ts = 'ts' in it ? (it as { ts?: number }).ts : undefined
+      if (typeof ts === 'number' && ts <= r.at + 1) at = i
+    })
+    // Keep it after the rest of that turn (tool rows have no time of their own).
+    while (at >= 0 && at + 1 < out.length && out[at + 1].kind !== 'user' && !('ts' in out[at + 1] && (out[at + 1] as { ts?: number }).ts! > r.at + 1)) at++
+    const note: Item = { kind: 'notice', id: `review-${r.at}`, text: r.text, level: 'info', review: true, ts: r.at }
+    out.splice(at < 0 ? out.length : at + 1, 0, note)
+  }
+  return out
 }
 
 export type Item = UserItem | AssistantItem | ToolItem | NoticeItem

@@ -103,6 +103,11 @@
     <div class="cmd-line">{item.command}</div>
     <div class="cmd-text">{item.text}</div>
   </div>
+{:else if item.review}
+  <div class="review" data-testid="review-note">
+    <span class="review-label">💾 Hermes learned from this</span>
+    <span class="review-text">{item.text.replace(/^💾\s*/, '').replace(/^Self-improvement review:\s*/i, '')}</span>
+  </div>
 {:else}
   <div class="notice" class:error={item.level === 'error'} data-testid={item.compacted ? 'compacted-note' : undefined}>{item.text}</div>
 {/if}
@@ -130,6 +135,9 @@
   .cmd-line { font-family: var(--mono); font-size: 13px; color: var(--accent); padding: 6px 10px; border-bottom: 1px solid var(--border); }
   .cmd-text { font-family: var(--mono); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px 10px; max-height: 50vh; overflow-y: auto; }
   .cmd-out.error .cmd-text { color: var(--danger); }
+  .review { align-self: center; max-width: 92%; display: flex; flex-direction: column; gap: 2px; text-align: center; padding: 6px 12px; border-radius: 10px; border: 1px dashed color-mix(in srgb, var(--accent) 45%, var(--border)); background: color-mix(in srgb, var(--accent) 7%, transparent); }
+  .review-label { font-size: 12px; color: var(--text-faint); }
+  .review-text { font-size: 13px; color: var(--text-dim); overflow-wrap: anywhere; }
   .notice { align-self: center; font-size: 13px; color: var(--text-dim); text-align: center; padding: 4px 10px; }
   .notice.error { color: var(--danger); }
 </style>

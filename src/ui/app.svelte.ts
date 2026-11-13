@@ -187,6 +187,17 @@ interface JoinResult {
 }
 
 const SETTINGS_KEY = 'talaria.settings'
+const REVIEWS_KEY = 'talaria.reviews'
+
+function loadReviews(): Record<string, { text: string; at: number }[]> {
+  try {
+    const raw = localStorage.getItem(REVIEWS_KEY)
+    const v = raw ? JSON.parse(raw) : {}
+    return v && typeof v === 'object' ? v : {}
+  } catch {
+    return {}
+  }
+}
 const PROFILE_KEY = 'talaria.profile'
 
 export interface ProfileInfo {
@@ -572,6 +583,31 @@ export class AppState {
   /** Text to add to the message box as a quote (from a selection in the chat). */
   quoteDraft = $state<string | null>(null)
 
+  // ── what Hermes learned after replies, and its status notices ────
+
+  /** Review summaries per chat (Hermes doesn't save them in the chat), kept on this device. */
+  reviews = $state<Record<string, { text: string; at: number }[]>>(loadReviews())
+  /** Hermes's notices for the open chat ("still starting…", warnings). */
+  notices = $state<{ key: string; text: string; level: string; until: number | null }[]>([])
+
+  private storedIdFor(liveId: string | undefined): string | null {
+    if (!liveId) return null
+    if (this.chat?.liveId === liveId) return this.chat.storedId
+    return Object.values(this.live).find((l) => l.id === liveId)?.sessionKey ?? null
+  }
+
+  private addReview(storedId: string, text: string) {
+    const list = [...(this.reviews[storedId] ?? []), { text, at: Date.now() / 1000 }].slice(-30)
+    this.reviews = { ...this.reviews, [storedId]: list }
+    try {
+      const entries = Object.entries(this.reviews)
+      const kept = Object.fromEntries(entries.slice(-200))
+      localStorage.setItem(REVIEWS_KEY, JSON.stringify(kept))
+    } catch {
+      /* storage unavailable */
+    }
+  }
+
   /** Opening a chat from a search: start its in-chat search with this text. */
   pendingChatSearch = $state<string | null>(null)
 
@@ -618,6 +654,7 @@ export class AppState {
   }
 
   private openChat(storedId: string | null) {
+    this.notices = []
     const row = storedId ? this.sessions.find((s) => s.id === storedId) : undefined
     this.chat = {
       storedId,
@@ -1154,6 +1191,28 @@ export class AppState {
       }
       case 'session.info': {
         if (this.chat && ev.session_id === this.chat.liveId) this.applyInfo(this.chat, p)
+        return
+      }
+      case 'review.summary': {
+        // After a reply, Hermes's self-improvement review saved skills or memories.
+        const text = typeof p.text === 'string' ? p.text.trim() : ''
+        const key = this.storedIdFor(ev.session_id)
+        if (text && key) this.addReview(key, text)
+        return
+      }
+      case 'notification.show': {
+        if (ev.session_id && ev.session_id !== this.chat?.liveId) return
+        const text = typeof p.text === 'string' ? p.text.trim() : ''
+        if (!text) return
+        const key = String(p.key || p.id || text)
+        const ttl = typeof p.ttl_ms === 'number' && p.ttl_ms > 0 ? p.ttl_ms : null
+        this.notices = [...this.notices.filter((n) => n.key !== key), { key, text, level: String(p.level || 'info'), until: ttl ? Date.now() + ttl : null }]
+        if (ttl) setTimeout(() => (this.notices = this.notices.filter((n) => !(n.key === key && n.until !== null && n.until <= Date.now()))), ttl + 50)
+        return
+      }
+      case 'notification.clear': {
+        const key = String(p.key || p.id || '')
+        if (key) this.notices = this.notices.filter((n) => n.key !== key)
         return
       }
       case 'session.title': {

@@ -10,7 +10,7 @@
   import Approvals from './Approvals.svelte'
   import ChatUsageView from './ChatUsageView.svelte'
   import ChatProcessesView from './ChatProcessesView.svelte'
-  import type { Item } from '../core/transcript'
+  import { withReviews, type Item } from '../core/transcript'
 
   let { chat }: { chat: ChatState } = $props()
   let menuOpen = $state(false)
@@ -82,6 +82,7 @@
     focus = null
   }
   let pinRequest = $state(0)
+  const shownItems = $derived(withReviews(chat.transcript.items, chat.storedId ? (app.reviews[chat.storedId] ?? []) : []))
 
   // "running 42 min" on the waiting-job notice, updated every half minute.
   let now = $state(Date.now())
@@ -228,6 +229,13 @@
   </div>
 {/if}
 
+{#each app.notices as n (n.key)}
+  <div class="hnotice" class:warn={n.level === 'warn' || n.level === 'warning'} class:err={n.level === 'error'} role="status" data-testid="hermes-notice">
+    <span>{n.text}</span>
+    <button class="icon-btn small" aria-label="Dismiss" onclick={() => (app.notices = app.notices.filter((x) => x.key !== n.key))}>✕</button>
+  </div>
+{/each}
+
 {#if chat.waitingJobs.length && !chat.transcript.running}
   <button class="banner job" onclick={() => (sheet = 'processes')} data-testid="waiting-job">
     <span class="job-text">
@@ -252,7 +260,7 @@
     </div>
   {/if}
   <Transcript
-    items={chat.transcript.items}
+    items={shownItems}
     loading={chat.loading}
     running={chat.transcript.running}
     status={chat.transcript.status}
@@ -291,6 +299,11 @@
   .menu input { width: 20px; height: 20px; }
   .menu-item { text-align: left; border: 0; background: transparent; min-height: 40px; padding: 0; font-size: 15px; color: var(--text); overflow-wrap: anywhere; }
   .warn { color: var(--warn); }
+  .hnotice { display: flex; align-items: center; gap: 8px; margin: 8px 12px 0; padding: 6px 6px 6px 12px; border-radius: 10px; background: var(--bg-raised); border: 1px solid var(--border); font-size: 14px; color: var(--text-dim); }
+  .hnotice span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .hnotice.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
+  .hnotice.err { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
+  .icon-btn.small { min-width: 32px; min-height: 32px; font-size: 14px; }
   .banner.job { background: color-mix(in srgb, var(--accent) 12%, var(--bg-raised)); border-color: color-mix(in srgb, var(--accent) 40%, transparent); font-size: 14px; }
   .job-text { min-width: 0; overflow-wrap: anywhere; }
   .job-text code { font-family: var(--mono); font-size: 13px; }

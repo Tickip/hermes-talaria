@@ -774,6 +774,20 @@ const server = http.createServer(async (req, res) => {
         settle(s, req.id, req.method === 'approval' ? { choice: 'once' } : { answers: { q1: 'red' } })
         return json(res, 200, { ok: true })
       }
+      case '/__mock/review': {
+        // Hermes's after-reply self-improvement review saved something.
+        const s = findSession()
+        if (!s?.liveId) return json(res, 404, { detail: 'not live' })
+        emit(s, 'review.summary', { text: `💾 Self-improvement review: ${q.text || "Skill 'nightly-checks' created · Memory updated"}` })
+        return json(res, 200, { ok: true })
+      }
+      case '/__mock/notice': {
+        const s = findSession()
+        if (!s?.liveId) return json(res, 404, { detail: 'not live' })
+        if (q.clear) emit(s, 'notification.clear', { key: q.key || 'n1' })
+        else emit(s, 'notification.show', { text: q.text || 'Still starting the agent', level: q.level || 'info', kind: 'agent', ttl_ms: q.ttl ? Number(q.ttl) : null, key: q.key || 'n1', id: q.key || 'n1' })
+        return json(res, 200, { ok: true })
+      }
       case '/__mock/delegate': {
         // A turn that delegates two tasks to subagents; the second runs long unless stopped.
         const s = findSession()
