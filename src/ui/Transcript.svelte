@@ -39,6 +39,32 @@
   } = $props()
 
   const PAGE = 60
+
+  // ── "no update from Hermes for 6 min" ──
+  const QUIET_MIN = 6
+  let clock = $state(Date.now())
+  $effect(() => {
+    if (!running) return
+    const t = setInterval(() => (clock = Date.now()), 20_000)
+    return () => clearInterval(t)
+  })
+  const quietMin = $derived(running && app.chat ? Math.floor((clock - app.chat.lastEventAt) / 60_000) : 0)
+  /** The call Hermes is waiting on, if the turn's last row is a tool still running. */
+  const runningTool = $derived.by(() => {
+    const last = items[items.length - 1]
+    return last && last.kind === 'tool' && last.status === 'running' ? last : null
+  })
+  const runningToolMin = $derived(runningTool?.startedAt ? Math.floor((clock - runningTool.startedAt) / 60_000) : quietMin)
+  const fmtMin = (m: number) => (m < 90 ? `${m} min` : `${(m / 60).toFixed(1)} h`)
+  let checking = $state(false)
+  async function check() {
+    checking = true
+    try {
+      await app.checkQuietChat()
+    } finally {
+      checking = false
+    }
+  }
   const PIN_SLOP = 8
 
   let scroller: HTMLDivElement
@@ -220,7 +246,15 @@
       {/if}
     {/each}
     {#if running}
-      <div class="working" aria-live="polite"><span class="spinner"></span> {status || 'Working…'}</div>
+      <div class="working" aria-live="polite">
+        <span class="spinner"></span> {status || 'Working…'}
+        {#if quietMin >= QUIET_MIN}
+          <span class="quiet" data-testid="quiet-note">
+            {#if runningTool}· <b>{runningTool.name}</b> running for {fmtMin(runningToolMin)}, no output yet{:else}· no update from Hermes for {fmtMin(quietMin)}{/if}
+          </span>
+          <button class="check" disabled={checking} onclick={check} data-testid="check-now">{checking ? 'Checking…' : 'Check now'}</button>
+        {/if}
+      </div>
     {/if}
     {#if loading}
       <div class="working">
@@ -252,6 +286,9 @@
   .qlabel { font-size: 12px; color: var(--text-dim); margin-bottom: 2px; }
   .qtext { white-space: pre-wrap; overflow-wrap: anywhere; }
   .older { text-align: center; color: var(--text-faint); font-size: 13px; padding: 8px; overflow-anchor: none; }
-  .working { color: var(--text-dim); font-size: 14px; display: flex; align-items: center; gap: 8px; padding: 2px 4px; overflow-anchor: none; }
+  .quiet { color: var(--text-faint); }
+  .quiet b { font-family: var(--mono); font-weight: 600; color: var(--text-dim); }
+  .check { border: 1px solid var(--border); background: var(--bg-raised); color: var(--text); border-radius: 999px; padding: 2px 10px; font-size: 12px; min-height: 28px; margin-left: 4px; }
+  .working { color: var(--text-dim); font-size: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 2px 4px; overflow-anchor: none; }
   .jump { position: absolute; left: 50%; transform: translateX(-50%); bottom: 12px; z-index: 5; border: 1px solid var(--border); background: var(--bg-raised); color: var(--text); border-radius: 999px; padding: 8px 16px; min-height: 40px; box-shadow: 0 4px 14px rgba(0,0,0,.3); font-size: 14px; }
 </style>

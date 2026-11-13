@@ -253,7 +253,7 @@ class MainActivity : Activity() {
             builtInZoomControls = false
             allowFileAccess = false
             allowContentAccess = true
-            userAgentString = "$userAgentString TalariaShell/0.4.0"
+            userAgentString = "$userAgentString TalariaShell/0.5.0"
         }
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)

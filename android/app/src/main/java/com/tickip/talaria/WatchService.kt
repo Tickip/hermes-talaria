@@ -137,6 +137,7 @@ class WatchService : Service(), HermesWatcher.Listener {
     override fun onChats(chats: List<LiveChat>) {
         // Hermes busy: stay awake so a question it asks mid-turn is noticed within seconds.
         if (chats.any { it.status in Transitions.BUSY }) stayAwake(30_000)
+        TalariaWidget.update(this, chats)
         val alerts = transitions.update(chats)
         if (alerts.isNotEmpty()) main.post { show(alerts) }
     }
@@ -152,6 +153,11 @@ class WatchService : Service(), HermesWatcher.Listener {
             HermesWatcher.State.STOPPED -> return
         }
         if (state == HermesWatcher.State.SIGNED_OUT) transitions.reset()
+        when (state) {
+            HermesWatcher.State.SIGNED_OUT -> TalariaWidget.problem(this, "Signed out. Open Talaria to sign in.")
+            HermesWatcher.State.OFFLINE -> TalariaWidget.problem(this, "Can't reach Hermes right now.")
+            else -> {}
+        }
         main.post {
             statusText = text
             nm.notify(ID_SERVICE, serviceNotification())

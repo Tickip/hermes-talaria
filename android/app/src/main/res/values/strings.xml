@@ -25,4 +25,5 @@
     <string name="lock_intro">Talaria can approve commands on your server, so it can ask for your fingerprint, face or screen lock before showing anything. Notifications keep arriving while it is locked.</string>
     <string name="lock_switch">Lock Talaria</string>
     <string name="lock_needs_screen_lock">Set up a screen lock (PIN, pattern or password) in Android settings first.</string>
+    <string name="widget_description">What needs you and what Hermes is working on</string>
 </resources>

@@ -50,6 +50,8 @@ export interface ToolItem {
   inlineDiff?: string
   status: 'running' | 'done' | 'error'
   durationS?: number
+  /** When it started on this screen (ms), for "running for 12 min". */
+  startedAt?: number
   /** Subagents this call (delegate_task) started, in start order. */
   subagents?: SubagentInfo[]
 }
@@ -414,6 +416,7 @@ export function applyEvent(t: Transcript, ev: GatewayEvent): { needsSnapshot: bo
         context: str(p.context) || str(p.preview),
         args: (p.args as Record<string, unknown>) ?? undefined,
         status: 'running',
+        startedAt: Date.now(),
       })
       t.running = true
       return { needsSnapshot: false }

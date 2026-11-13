@@ -11,18 +11,6 @@ Rough priority within each group: top first.
 - **Saved prompts.** One-tap snippets for things typed often ("Reevaluate",
   "run it now", "check the nightly"), from a button next to the message box.
 
-## Trust
-
-- **"Last heard from Hermes" indicator.** If a chat gets nothing for a while
-  during a turn, say so in the chat, so a frozen chat is obvious instead of
-  looking normal.
-
-## Android
-
-- **Home-screen widget.** What's running and what needs you, at a glance.
-- **Notification when a background process finishes.** For example a long build
-  Hermes started in the background exits (Hermes tracks `notify_on_complete`).
-
 ## Before going public
 
 - **Signing secrets in GitHub** (`ANDROID_KEYSTORE_B64`,
@@ -45,6 +33,9 @@ Drafted as issues; post them on `NousResearch/hermes-agent` when ready.
 
 ## Decided against
 
+- **A separate "job finished" notification.** A job started with
+  `notify_on_complete` wakes Hermes, and the usual "Hermes finished"
+  notification follows when it has replied, so a second one would be noise.
 - **Approve/Deny buttons in notifications.** Requests are often long; the full
   text should be read in the app before answering. The notification shows a
   read-only summary instead.

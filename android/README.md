@@ -25,6 +25,9 @@ Long-press the app icon for **Server settings** and **Reload**.
 - Picture uploads through the system picker
 - Downloads (including ones the page generates) saved to Downloads
 - Links to other sites open in your normal browser
+- **Home-screen widget**: long-press the home screen → Widgets → Talaria. Shows
+  how many chats need you or are working, and up to three of them (tap one to
+  open it). Kept current by the notification watcher, so notifications must be on.
 - **App lock** (Server settings → App lock): asks for your fingerprint, face or
   screen lock when you open the app, every time or after 1, 5 or 15 minutes
   away. Notifications keep arriving while it is locked.

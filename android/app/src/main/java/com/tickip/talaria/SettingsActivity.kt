@@ -57,6 +57,7 @@ class SettingsActivity : Activity() {
                 requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
             }
             WatchService.sync(this)
+            TalariaWidget.render(this)
             refreshStatus()
         }
         finished.setOnCheckedChangeListener { _, on -> prefs.notifyFinished = on }

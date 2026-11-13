@@ -133,6 +133,8 @@ export interface ChatState {
   waitingJobs: { command: string; startedAt: number }[]
   /** A turn finished but its saved version hasn't been loaded yet (retried until it is). */
   needsSync: boolean
+  /** Last time anything arrived from Hermes for this chat (ms); for "no update for 6 min". */
+  lastEventAt: number
 }
 
 export interface ChatInfo {
@@ -626,6 +628,19 @@ export class AppState {
     }
   }
 
+  /** "Check now" on a quiet turn: ask Hermes for the chat's current state and say what it found. */
+  async checkQuietChat() {
+    const chat = this.chat
+    if (!chat) return
+    const before = chat.transcript.items.length
+    await this.join(true)
+    if (this.chat !== chat) return
+    if (!chat.transcript.running) this.flash('Hermes has finished this turn')
+    else if (this.prompts.some((p) => p.sessionId === chat.liveId)) this.flash('Hermes is waiting for your answer')
+    else if (chat.transcript.items.length > before) this.flash('Caught up on what was missed')
+    else this.flash('Hermes says it is still working on this')
+  }
+
   /** Stop one subagent; the others and the main turn keep going. */
   async stopSubagent(subagentId: string) {
     const sid = this.chat?.liveId
@@ -671,6 +686,7 @@ export class AppState {
       needsSync: false,
       runningProcs: 0,
       waitingJobs: [],
+      lastEventAt: Date.now(),
     }
     if (storedId && this.conn === 'open') void this.join(false)
   }
@@ -1242,6 +1258,8 @@ export class AppState {
     const chat = this.chat
     if (chat && ev.session_id && ev.session_id === chat.liveId) {
       this.lastChatEventAt = Date.now()
+      // Coarse on purpose: the screen only needs minutes.
+      if (this.lastChatEventAt - chat.lastEventAt > 5_000) chat.lastEventAt = this.lastChatEventAt
       if (ev.type === 'session.replay_gap' || ev.type === 'session.reclaimed') {
         // Hermes says some live updates were dropped: take a fresh snapshot.
         void this.join(true)
