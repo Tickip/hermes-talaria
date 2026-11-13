@@ -30,6 +30,7 @@ import {
   uniqueIds,
   lastUserIndex,
   stripRestated,
+  mergeSubagentList,
   type HistoryMessage,
   type Transcript,
 } from '../core/transcript'
@@ -574,6 +575,27 @@ export class AppState {
   /** Opening a chat from a search: start its in-chat search with this text. */
   pendingChatSearch = $state<string | null>(null)
 
+  // ── subagents ──────────────────────────────────────────────────────
+
+  /** Put the chat's running subagents back on screen (live updates continue from there). */
+  async refreshSubagents(chat: ChatState) {
+    if (!chat.liveId || this.conn !== 'open') return
+    try {
+      const res = await this.gw.request<{ subagents?: Record<string, unknown>[] }>('subagent.list', { session_id: chat.liveId }, 15_000)
+      if (this.chat !== chat || !res.subagents?.length) return
+      mergeSubagentList(chat.transcript, res.subagents)
+    } catch {
+      /* older Hermes, or not attached yet: live events still fill it in */
+    }
+  }
+
+  /** Stop one subagent; the others and the main turn keep going. */
+  async stopSubagent(subagentId: string) {
+    const sid = this.chat?.liveId
+    if (!sid) throw new Error('Open the chat first')
+    await this.gw.request('subagent.interrupt', { session_id: sid, subagent_id: subagentId }, 20_000)
+  }
+
   /** Token use of the open chat so far (live sessions only). */
   async chatUsage(): Promise<ChatUsage | null> {
     const chat = this.chat
@@ -923,6 +945,8 @@ export class AppState {
       if (seq !== this.joinSeq || this.chat !== chat) return
       this.applySnapshot(chat, res, full)
       if (!quiet) void this.refreshChatProcs()
+      // Subagents still at work aren't in the saved history: ask Hermes for them after a (re)load.
+      if (res.running && (full || !quiet)) void this.refreshSubagents(chat)
       // The light check says the turn is over but this view never saw it finish: re-read once.
       if (!full && !res.running && chat.transcript.running) {
         chat.transcript.running = false

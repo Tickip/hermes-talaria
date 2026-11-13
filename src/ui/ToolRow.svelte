@@ -8,6 +8,7 @@
   import { diffsFor, isEditTool, parseResult } from '../core/diff'
   import { formatDuration, copyText } from './format'
   import DiffView from './DiffView.svelte'
+  import Subagents from './Subagents.svelte'
 
   let { tool }: { tool: ToolItem } = $props()
   let open = $state(false)
@@ -44,6 +45,16 @@
   )
   const show = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2))
 
+  const subCounts = $derived.by(() => {
+    const list = tool.subagents ?? []
+    const running = list.filter((x) => x.status === 'running').length
+    const failed = list.filter((x) => x.status === 'failed').length
+    const parts = [`${list.length} ${list.length === 1 ? 'subagent' : 'subagents'}`]
+    if (running) parts.push(`${running} running`)
+    if (failed) parts.push(`${failed} failed`)
+    return parts.join(' · ')
+  })
+
   let copiedKey = $state('')
   async function copy(key: string, text: string) {
     if (await copyText(text)) {
@@ -62,6 +73,8 @@
     {#if editLabel}
       <span class="ctx mono">{editLabel}</span>
       <span class="plus" data-testid="diff-counts">+{added}</span><span class="minus">−{removed}</span>
+    {:else if tool.subagents?.length}
+      <span class="ctx" data-testid="subagent-counts">{subCounts}</span>
     {:else}
       <span class="ctx">{tool.context || tool.summary}{#if tool.context && tool.summary && tool.summary !== tool.context}<span class="sum"> · {tool.summary}</span>{/if}</span>
     {/if}
@@ -69,6 +82,11 @@
     {#if tool.durationS != null}<span class="dur">{formatDuration(tool.durationS)}</span>{/if}
     <span class="chev">{open ? '▾' : '▸'}</span>
   </button>
+
+  <!-- Subagents stay visible while the card is collapsed: they are the progress of this call. -->
+  {#if tool.subagents?.length}
+    <Subagents subagents={tool.subagents} />
+  {/if}
 
   {#if open}
     <div class="body" data-testid="tool-body">

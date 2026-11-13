@@ -366,6 +366,19 @@ const methods = {
     broadcast('sessions.changed', {})
     return { session_id: b.liveId, stored_session_id: b.storedId, title, parent: s.storedId, message_count: visible.length, messages: b.messages }
   },
+  // Delegated subagents of a chat (Hermes: methods_subagents).
+  'subagent.list': (ws, p) => {
+    const s = state.live.get(p.session_id)
+    if (!s) throw rpcError(4001, 'session not found or not owned by this transport')
+    return { subagents: (s.subagents ?? []).filter((x) => x.status === 'running').map((x) => ({ subagent_id: x.id, depth: 1, goal: x.goal, model: 'mock-small', started_at: x.started / 1000, status: 'running', tool_count: x.tools, last_tool: x.last })), delegations: [] }
+  },
+  'subagent.interrupt': (ws, p) => {
+    const s = state.live.get(p.session_id)
+    const x = s?.subagents?.find((y) => y.id === p.subagent_id)
+    if (!x) throw rpcError(4044, 'no such subagent')
+    x.stop = true
+    return { found: true }
+  },
   'session.active_list': () => ({
     sessions: [...state.live.values()].map((s) => ({ id: s.liveId, session_key: s.storedId, status: s.status, title: s.title, last_active: s.lastActive, message_count: s.messages.length, model: 'mock', preview: '', started_at: s.startedAt, current: false })),
   }),
@@ -759,6 +772,48 @@ const server = http.createServer(async (req, res) => {
         const req = s && [...s.open.values()][0]
         if (!req) return json(res, 404, { detail: 'nothing open' })
         settle(s, req.id, req.method === 'approval' ? { choice: 'once' } : { answers: { q1: 'red' } })
+        return json(res, 200, { ok: true })
+      }
+      case '/__mock/delegate': {
+        // A turn that delegates two tasks to subagents; the second runs long unless stopped.
+        const s = findSession()
+        if (!s) return json(res, 404, { detail: 'no session' })
+        goLive(s)
+        const prompt = 'audit both modules'
+        addMessage(s, { role: 'user', text: prompt })
+        Object.assign(s, { inflightUser: prompt, running: true, status: 'working', inflight: '' })
+        emit(s, 'message.start', {})
+        const longMs = Number(q.long || 4000)
+        void (async () => {
+          emit(s, 'tool.start', { tool_id: 'd1', name: 'delegate_task', context: '2 tasks', args: { tasks: 2 } })
+          s.subagents = []
+          const tasks = [{ goal: 'Audit the merge code', ms: 1200 }, { goal: 'Audit the nightly runner', ms: longMs }]
+          await Promise.all(tasks.map(async (task, i) => {
+            const child = newSession(`${task.goal} (subagent)`, [{ role: 'user', text: task.goal }, { role: 'assistant', text: 'Looking at it now.' }], s.profile)
+            const x = { id: `sa_${i}`, goal: task.goal, started: Date.now(), tools: 0, last: '', status: 'running', stop: false }
+            s.subagents.push(x)
+            const base = { subagent_id: x.id, goal: task.goal, task_index: i, task_count: 2, model: 'mock-small', child_session_id: child.storedId, depth: 1 }
+            emit(s, 'subagent.start', { ...base, text: task.goal })
+            const t0 = Date.now()
+            let n = 0
+            while (Date.now() - t0 < task.ms && !x.stop) {
+              n++
+              x.tools = n
+              x.last = `terminal: grep -n merge src/${i}.py (${n})`
+              emit(s, 'subagent.tool', { ...base, tool_name: 'terminal', tool_preview: `grep -n merge src/${i}.py (${n})`, tool_count: n })
+              await sleep(300)
+            }
+            x.status = x.stop ? 'interrupted' : 'completed'
+            emit(s, 'subagent.complete', { ...base, status: x.status, summary: x.stop ? 'Stopped by the user.' : `Found 2 issues in ${task.goal.split(' ').pop()}.`, duration_seconds: (Date.now() - t0) / 1000, tool_count: n, files_written: x.stop ? [] : [`src/${i}.py`] })
+          }))
+          emit(s, 'tool.complete', { tool_id: 'd1', name: 'delegate_task', summary: '2 tasks done', duration_s: 1 })
+          addMessage(s, { role: 'tool', name: 'delegate_task', context: '2 tasks', tool_call_id: 'd1' })
+          const answer = 'Both audits are back.'
+          await stream(s, answer)
+          addMessage(s, { role: 'assistant', text: answer })
+          Object.assign(s, { running: false, status: 'idle', inflight: '' })
+          emit(s, 'message.complete', { text: answer, status: 'complete' })
+        })()
         return json(res, 200, { ok: true })
       }
       case '/__mock/edit': {

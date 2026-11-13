@@ -45,6 +45,27 @@ export interface ToolItem {
   inlineDiff?: string
   status: 'running' | 'done' | 'error'
   durationS?: number
+  /** Subagents this call (delegate_task) started, in start order. */
+  subagents?: SubagentInfo[]
+}
+
+/** One delegated subagent, as Hermes reports it live (subagent.* events) or lists it (subagent.list). */
+export interface SubagentInfo {
+  id: string
+  goal: string
+  taskIndex: number
+  taskCount: number
+  model?: string
+  status: 'running' | 'done' | 'failed' | 'stopped'
+  /** What it is doing right now ("terminal: pytest -q"). */
+  current: string
+  toolCount: number
+  startedAt: number
+  durationS?: number
+  summary?: string
+  filesWritten?: string[]
+  /** Its own saved chat, which Hermes mirrors live. */
+  childSessionId?: string
 }
 
 export interface NoticeItem {
@@ -235,6 +256,7 @@ function reconcileInner(current: Item[], fresh: Item[]): Item[] {
         merged.inlineDiff ??= old.inlineDiff
         merged.durationS ??= old.durationS
         merged.summary ??= old.summary
+        merged.subagents ??= old.subagents
         if (old.status === 'error') merged.status = 'error'
       }
       out.push(merged)
@@ -388,7 +410,97 @@ export function applyEvent(t: Transcript, ev: GatewayEvent): { needsSnapshot: bo
       return { needsSnapshot: false }
     }
     default:
+      if (ev.type.startsWith('subagent.')) applySubagentEvent(t, ev.type, p)
       return { needsSnapshot: false }
+  }
+}
+
+const DELEGATE_TOOLS = new Set(['delegate_task', 'delegate', 'spawn_subagent'])
+
+/** The tool row a subagent belongs to: the running delegate call of this turn (made up if missing). */
+function delegateHost(t: Transcript, goal: string): ToolItem {
+  const from = lastUserIndex(t.items) + 1
+  const turn = t.items.slice(from).filter((i): i is ToolItem => i.kind === 'tool')
+  const host =
+    [...turn].reverse().find((i) => DELEGATE_TOOLS.has(i.name) && i.status === 'running') ??
+    [...turn].reverse().find((i) => DELEGATE_TOOLS.has(i.name)) ??
+    [...turn].reverse().find((i) => i.status === 'running' && !!i.subagents)
+  if (host) return host
+  const made: ToolItem = { kind: 'tool', id: localId('deleg'), toolId: localId('deleg'), name: 'delegate_task', context: goal, status: 'running', subagents: [] }
+  t.items.push(made)
+  return t.items[t.items.length - 1] as ToolItem
+}
+
+/** Merge one subagent.* event into its delegate row. */
+export function applySubagentEvent(t: Transcript, type: string, p: Record<string, unknown>) {
+  const kind = type.slice('subagent.'.length)
+  if (!['start', 'tool', 'thinking', 'progress', 'complete', 'spawn_requested'].includes(kind)) return
+  const index = typeof p.task_index === 'number' ? p.task_index : 0
+  const id = str(p.subagent_id) || `${str(p.delegation_id) || 'd'}:${index}`
+  const goal = str(p.goal)
+  const host = delegateHost(t, goal)
+  host.subagents ??= []
+  let sub = host.subagents.find((x) => x.id === id)
+  if (!sub) {
+    host.subagents.push({
+      id, goal, taskIndex: index, taskCount: typeof p.task_count === 'number' ? p.task_count : 1,
+      status: 'running', current: '', toolCount: 0, startedAt: Date.now(),
+    })
+    sub = host.subagents[host.subagents.length - 1]
+  }
+  if (goal) sub.goal = goal
+  if (str(p.model)) sub.model = str(p.model)
+  if (str(p.child_session_id)) sub.childSessionId = str(p.child_session_id)
+  if (typeof p.tool_count === 'number') sub.toolCount = p.tool_count
+  switch (kind) {
+    case 'start':
+    case 'spawn_requested':
+      sub.status = 'running'
+      sub.current = 'starting'
+      t.running = true
+      break
+    case 'tool': {
+      const name = str(p.tool_name)
+      const preview = str(p.tool_preview) || str(p.text)
+      sub.current = [name, preview].filter(Boolean).join(': ')
+      if (typeof p.tool_count !== 'number') sub.toolCount += 1
+      t.running = true
+      break
+    }
+    case 'thinking':
+      sub.current = 'thinking'
+      break
+    case 'progress':
+      if (str(p.text)) sub.current = str(p.text)
+      break
+    case 'complete': {
+      const status = str(p.status).toLowerCase()
+      sub.status = /fail|error/.test(status) ? 'failed' : /interrupt|cancel|stop|kill/.test(status) ? 'stopped' : 'done'
+      sub.current = ''
+      if (typeof p.duration_seconds === 'number') sub.durationS = p.duration_seconds
+      const summary = str(p.summary) || str(p.text)
+      if (summary) sub.summary = summary
+      if (Array.isArray(p.files_written)) sub.filesWritten = p.files_written.map(String)
+      break
+    }
+  }
+}
+
+/** Running subagents as `subagent.list` reports them (after a reload or reconnect). */
+export function mergeSubagentList(t: Transcript, list: Record<string, unknown>[]) {
+  for (const r of list) {
+    if (r.depth && Number(r.depth) > 1) continue // nested ones are shown inside their parent's chat
+    applySubagentEvent(t, 'subagent.start', r)
+    const host = delegateHost(t, str(r.goal))
+    const sub = host.subagents?.find((x) => x.id === str(r.subagent_id))
+    if (!sub) continue
+    if (typeof r.started_at === 'number') sub.startedAt = r.started_at * 1000
+    const last = r.last_tool as unknown
+    if (typeof last === 'string' && last) sub.current = last
+    else if (last && typeof last === 'object') sub.current = [str((last as Record<string, unknown>).name), str((last as Record<string, unknown>).preview)].filter(Boolean).join(': ')
+    else sub.current = 'working'
+    const st = str(r.status).toLowerCase()
+    if (st && !/run|active|start/.test(st)) sub.status = /fail|error/.test(st) ? 'failed' : 'done'
   }
 }
 
