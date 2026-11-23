@@ -70,3 +70,21 @@ test('on a Hermes that issues file tickets, downloads use one', async ({ page, r
   const fs = await import('node:fs')
   expect(fs.readFileSync((await dl.path())!, 'utf8')).toContain('Weekly report')
 })
+
+test('a file Hermes points to that does not exist says so instead of a broken link', async ({ page }) => {
+  await login(page)
+  await openChat(page, 'Welcome to the mock')
+  await send(page, 'missing file')
+  const chip = page.getByTestId('file-chip').filter({ hasText: 'gone.html' })
+  await chip.getByTestId('file-download').click()
+  await expect(page.locator('.toast')).toContainText("Hermes can't find this file")
+  await expect(page.locator('.toast')).toContainText('/home/hermes/code/docs/gone.html')
+  await chip.getByRole('button', { name: 'Open' }).click()
+  await expect(page.getByTestId('file-preview')).toContainText("Hermes can't find this file")
+})
+
+test('the menu shows which Talaria version is running', async ({ page }) => {
+  await login(page)
+  await page.getByRole('button', { name: 'Menu' }).click()
+  await expect(page.getByTestId('app-version')).toHaveText(/^Talaria v\d+\.\d+\.\d+$/)
+})

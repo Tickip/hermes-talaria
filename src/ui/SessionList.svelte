@@ -97,6 +97,7 @@
     <button class="btn" onclick={() => { menuOpen = false; app.navigate('#/jobs') }} data-testid="jobs-link">⏰ Scheduled jobs</button>
     <button class="btn" onclick={() => { menuOpen = false; app.navigate('#/archived') }} data-testid="archived-link">🗄 Archived chats</button>
     <button class="btn" onclick={() => { menuOpen = false; void app.logout() }}>Sign out</button>
+    <span class="version" data-testid="app-version">Talaria v{__TALARIA_VERSION__}</span>
   </div>
 {/if}
 
@@ -203,5 +204,6 @@
   .hit-title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .snippet { font-size: 14px; color: var(--text-dim); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
   mark { background: color-mix(in srgb, var(--accent) 30%, transparent); color: var(--text); border-radius: 3px; padding: 0 1px; }
+  .version { align-self: center; font-size: 12px; color: var(--text-faint); padding: 0 4px; }
   .fab { position: fixed; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); border-radius: 999px; padding: 12px 20px; box-shadow: 0 6px 20px rgba(0,0,0,.35); }
 </style>

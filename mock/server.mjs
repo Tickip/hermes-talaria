@@ -251,6 +251,8 @@ async function runTurn(s, rawText, { streamOpts } = {}) {
   } else if (lower.startsWith('sudo')) {
     const res = await ask(s, 'sudo', { command: 'apt-get install -y htop' })
     reply = `Thanks — received a password of ${String(res.value || '').length} characters.`
+  } else if (lower.startsWith('missing')) {
+    reply = 'Here it is:\n\nMEDIA:/home/hermes/code/docs/gone.html'
   } else if (lower.startsWith('file')) {
     reply = 'Here are your files:\n\nMEDIA:/home/hermes/out/report.md\nMEDIA:/home/hermes/out/page.html\nMEDIA:/home/hermes/out/chart.png'
   } else if (lower.startsWith('long')) {

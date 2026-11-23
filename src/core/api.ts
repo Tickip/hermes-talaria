@@ -248,6 +248,11 @@ export async function downloadUrl(path: string, profile?: string | null): Promis
   if (sessionToken) q.set('token', sessionToken)
   const head = await api(`/api/fs/download?${fsQuery(path, profile)}`, { method: 'HEAD' }).catch(() => null)
   if (head?.ok) return `${basePath()}/api/fs/download?${q}`
+  // Say why instead of quietly trying the old route (which only covers Hermes's own folder).
+  if (head?.status === 404) throw new Error(`Hermes can't find this file. It may have been moved, renamed or never saved: ${path}`)
+  if (head?.status === 403) throw new Error(`Hermes won't share this file (it's in a protected location): ${path}`)
+  if (head?.status === 413) throw new Error(`This file is too large for Hermes to send: ${path}`)
+  if (head?.status === 401) throw new AuthRequiredError()
   const old = new URLSearchParams({ path })
   if (sessionToken) old.set('token', sessionToken)
   return `${basePath()}/api/files/download?${old}`
@@ -283,6 +288,8 @@ export async function readText(path: string, profile?: string | null): Promise<s
   const res = await api(`/api/fs/read-text?${fsQuery(path, profile)}`)
   if (res.ok) return ((await res.json()) as { text: string }).text ?? ''
   if (res.status === 401) throw new AuthRequiredError()
+  if (res.status === 404 && !path.includes('/.hermes/')) throw new Error(`Hermes can't find this file. It may have been moved, renamed or never saved: ${path}`)
+  if (res.status === 403) throw new Error(`Hermes won't share this file (it's in a protected location): ${path}`)
   try {
     return decodeDataUrlText((await readFile(path)).data_url)
   } catch {
