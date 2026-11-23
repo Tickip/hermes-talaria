@@ -22,9 +22,18 @@ test('files: preview markdown and HTML, download link', async ({ page }) => {
   await expect(page.frameLocator('iframe').locator('#p')).toHaveText('Scripts ran.')
   await page.getByRole('button', { name: 'Close' }).click()
 
-  const href = await chips.filter({ hasText: 'report.md' }).getByRole('link', { name: 'Download' }).getAttribute('href')
-  const res = await page.request.get(href!)
-  expect(await res.text()).toContain('Weekly report')
+  // Files outside Hermes's own folder download through /api/fs with a ticket (the old /api/files 404s for them).
+  const [dl] = await Promise.all([
+    page.waitForEvent('download'),
+    chips.filter({ hasText: 'report.md' }).getByTestId('file-download').click(),
+  ])
+  // The dashboard has no ticket route: the plain /api/fs link with the sign-in cookie.
+  expect(dl.url()).toContain('/api/fs/download')
+  expect(dl.url()).not.toContain('ticket=')
+  const saved = await dl.path()
+  const fs = await import('node:fs')
+  expect(fs.readFileSync(saved!, 'utf8')).toContain('Weekly report')
+  expect(dl.suggestedFilename()).toBe('report.md')
 })
 
 test('pictures are attached before the prompt', async ({ page, request }) => {
@@ -45,4 +54,19 @@ test('new chat creates a session and it appears in the list', async ({ page }) =
   await expect(page.getByText('You said: "brand new question"')).toBeVisible()
   await page.getByRole('button', { name: 'Back to chats' }).click()
   await expect(page.getByTestId('session-row').filter({ hasText: 'brand new question' })).toBeVisible()
+})
+
+test('on a Hermes that issues file tickets, downloads use one', async ({ page, request }) => {
+  await request.post('/__mock/surface?name=webapp')
+  await login(page)
+  await openChat(page, 'Welcome to the mock')
+  await send(page, 'file')
+  const [dl] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByTestId('file-chip').filter({ hasText: 'report.md' }).getByTestId('file-download').click(),
+  ])
+  expect(dl.url()).toContain('/api/fs/download')
+  expect(dl.url()).toContain('ticket=')
+  const fs = await import('node:fs')
+  expect(fs.readFileSync((await dl.path())!, 'utf8')).toContain('Weekly report')
 })

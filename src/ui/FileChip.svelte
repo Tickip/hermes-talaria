@@ -1,12 +1,24 @@
 <script lang="ts">
   import type { MediaRef } from '../core/media'
-  import { downloadUrl, readImage } from '../core/api'
+  import { readImage, startDownload } from '../core/api'
+  import { app } from './app.svelte'
   import FilePreview from './FilePreview.svelte'
 
   let { media }: { media: MediaRef } = $props()
   let previewing = $state(false)
   let thumb = $state<string | null>(null)
   let thumbFailed = $state(false)
+  let downloading = $state(false)
+  async function download() {
+    downloading = true
+    try {
+      await startDownload(media.path, media.name, app.profile)
+    } catch (e) {
+      app.flash((e as Error).message || 'Download failed')
+    } finally {
+      downloading = false
+    }
+  }
 
   const icon = $derived(
     ({ image: '🖼️', markdown: '📝', html: '🌐', text: '📄', pdf: '📕', audio: '🎵', video: '🎬', other: '📦' } as const)[media.kind],
@@ -16,7 +28,7 @@
   $effect(() => {
     if (media.kind !== 'image') return
     let alive = true
-    readImage(media.path)
+    readImage(media.path, app.profile)
       .then((url) => alive && (thumb = url))
       .catch(() => alive && (thumbFailed = true))
     return () => {
@@ -37,7 +49,7 @@
     {#if canPreview && !(media.kind === 'image' && thumbFailed)}
       <button class="btn small" onclick={() => (previewing = true)}>Open</button>
     {/if}
-    <a class="btn small" href={downloadUrl(media.path)} download={media.name}>Download</a>
+    <button class="btn small" onclick={download} disabled={downloading} data-testid="file-download">{downloading ? 'Starting…' : 'Download'}</button>
   </div>
 </div>
 

@@ -213,11 +213,56 @@ export async function gatewayUrl(): Promise<string> {
   return `${root}?ticket=${encodeURIComponent(body.ticket)}`
 }
 
-/** URL that downloads a file from the Hermes machine. */
-export function downloadUrl(path: string): string {
+/**
+ * Files Hermes points to (MEDIA:/path) can be anywhere on its machine. Hermes
+ * serves those through /api/fs/* (what its desktop app uses); the older
+ * /api/files/* only covers its own managed folder, so it is the fallback.
+ */
+function fsQuery(path: string, profile?: string | null): URLSearchParams {
   const q = new URLSearchParams({ path })
+  if (profile) q.set('profile', profile)
+  return q
+}
+
+/** A download link for a file on the Hermes machine (ticketed, as Hermes's desktop app does). */
+export async function downloadUrl(path: string, profile?: string | null): Promise<string> {
+  try {
+    const res = await api('/api/files/ticket', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ route: 'download', path, ...(profile ? { profile } : {}) }),
+    })
+    if (res.ok) {
+      const { ticket } = (await res.json()) as { ticket?: string }
+      if (ticket) {
+        const q = fsQuery(path, profile)
+        q.set('ticket', ticket)
+        return `${basePath()}/api/fs/download?${q}`
+      }
+    }
+  } catch {
+    /* fall through */
+  }
+  // No ticket (older Hermes): the sign-in cookie or token on the plain /api/fs link.
+  const q = fsQuery(path, profile)
   if (sessionToken) q.set('token', sessionToken)
-  return `${basePath()}/api/files/download?${q}`
+  const head = await api(`/api/fs/download?${fsQuery(path, profile)}`, { method: 'HEAD' }).catch(() => null)
+  if (head?.ok) return `${basePath()}/api/fs/download?${q}`
+  const old = new URLSearchParams({ path })
+  if (sessionToken) old.set('token', sessionToken)
+  return `${basePath()}/api/files/download?${old}`
+}
+
+/** Start a download in this window (the Android app hands it to the system's downloader). */
+export async function startDownload(path: string, name: string, profile?: string | null): Promise<void> {
+  const url = await downloadUrl(path, profile)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  a.rel = 'noopener'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
 }
 
 export interface FileRead {
@@ -227,15 +272,36 @@ export interface FileRead {
   data_url: string
 }
 
+/** Old route: Hermes's managed folder only. */
 export async function readFile(path: string): Promise<FileRead> {
   const res = await api(`/api/files/read?${new URLSearchParams({ path })}`)
   return jsonOrThrow<FileRead>(res, 'Opening file')
 }
 
-/** Images go through /api/media (allow-listed image roots), falling back to the file reader. */
-export async function readImage(path: string): Promise<string> {
-  const res = await api(`/api/media?${new URLSearchParams({ path })}`)
-  if (res.ok) return ((await res.json()) as { data_url: string }).data_url
+/** A text file's contents (Markdown, HTML, code, logs). */
+export async function readText(path: string, profile?: string | null): Promise<string> {
+  const res = await api(`/api/fs/read-text?${fsQuery(path, profile)}`)
+  if (res.ok) return ((await res.json()) as { text: string }).text ?? ''
+  if (res.status === 401) throw new AuthRequiredError()
+  try {
+    return decodeDataUrlText((await readFile(path)).data_url)
+  } catch {
+    let detail = ''
+    try {
+      detail = ((await res.json()) as { detail?: string }).detail ?? ''
+    } catch {
+      /* not JSON */
+    }
+    throw new Error(detail || `Opening file failed (${res.status})`)
+  }
+}
+
+/** An image as a data: URL. */
+export async function readImage(path: string, profile?: string | null): Promise<string> {
+  const res = await api(`/api/fs/read-data-url?${fsQuery(path, profile)}`)
+  if (res.ok) return ((await res.json()) as { dataUrl: string }).dataUrl
+  const media = await api(`/api/media?${new URLSearchParams({ path })}`)
+  if (media.ok) return ((await media.json()) as { data_url: string }).data_url
   return (await readFile(path)).data_url
 }
 

@@ -48,6 +48,7 @@ Status: ☐ planned · ◐ in progress · ☑ done
 
 | Version | Change |
 |---|---|
+| 0.20.1 | Files Hermes points to anywhere on its machine open and download (via Hermes's /api/fs routes; the old /api/files only covers its managed folder) |
 | 0.20.0 | "No update from Hermes for 6 min" (or "terminal running for 12 min, no output yet") with Check now; Android home-screen widget showing what needs you and what's working (Android 0.5.0) |
 | 0.19.0 | Tool calls in a row share one card (rows slim down as it fills, thinking folded into each row as 💭); a finished background job shows as Hermes's own card instead of a message from you |
 | 0.18.0 | What Hermes learned after a reply (skills/memory saved by its self-improvement review) shows as a note after that reply, kept on the device; Hermes's status notices show at the top of the chat |

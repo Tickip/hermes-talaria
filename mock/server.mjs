@@ -891,6 +891,9 @@ const server = http.createServer(async (req, res) => {
         broadcast('sessions.changed', {})
         return json(res, 200, { ok: true })
       }
+      case '/__mock/surface':
+        state.surface = q.name || 'dashboard'
+        return json(res, 200, { ok: true })
       case '/__mock/cronspeed':
         state.cronRunMs = Number(q.ms || 1500)
         return json(res, 200, { ok: true })
@@ -1066,7 +1069,35 @@ const server = http.createServer(async (req, res) => {
     }
   }
   const filePath = url.searchParams.get('path') || ''
-  const f = FILES[filePath]
+  // Like Hermes: /api/files/* only serves its own managed folder; files anywhere else go through /api/fs/*.
+  const MANAGED = '/home/hermes/.hermes/files/'
+  const anyFile = FILES[filePath]
+  const f = filePath.startsWith(MANAGED) ? anyFile : undefined
+  if (path === '/api/files/ticket' && req.method === 'POST') {
+    // Hermes only serves this on its "webapp" surface; the dashboard (where Talaria lives) 404s it.
+    if (state.surface !== 'webapp') return json(res, 404, { detail: 'Not Found' })
+    const body = await readBody(req)
+    if (body.route !== 'download' || !FILES[body.path]) return json(res, 404, { detail: 'File not found' })
+    const t = randomBytes(8).toString('hex')
+    state.fileTickets = state.fileTickets || new Map()
+    state.fileTickets.set(t, body.path)
+    return json(res, 200, { ticket: t })
+  }
+  if (path === '/api/fs/read-text') {
+    if (!anyFile) return json(res, 404, { detail: 'File not found' })
+    return json(res, 200, { text: anyFile.data.toString('utf8'), size: anyFile.data.length, truncated: false })
+  }
+  if (path === '/api/fs/read-data-url') {
+    if (!anyFile) return json(res, 404, { detail: 'File not found' })
+    return json(res, 200, { dataUrl: `data:${anyFile.mime};base64,${anyFile.data.toString('base64')}` })
+  }
+  if (path === '/api/fs/download') {
+    const t = url.searchParams.get('ticket')
+    if (t && state.fileTickets?.get(t) !== filePath) return json(res, 403, { detail: 'Invalid file ticket' })
+    if (!anyFile) return json(res, 404, { detail: 'File not found' })
+    res.writeHead(200, { 'Content-Type': anyFile.mime, 'Content-Disposition': `attachment; filename="${filePath.split('/').pop()}"` })
+    return res.end(req.method === 'HEAD' ? undefined : anyFile.data)
+  }
   if (path === '/api/files/read') {
     if (!f) return json(res, 404, { detail: 'File not found' })
     return json(res, 200, { name: filePath.split('/').pop(), path: filePath, size: f.data.length, mime_type: f.mime, data_url: `data:${f.mime};base64,${f.data.toString('base64')}` })

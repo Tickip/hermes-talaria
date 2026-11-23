@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { MediaRef } from '../core/media'
-  import { decodeDataUrlText, downloadUrl, readFile, readImage } from '../core/api'
+  import { readImage, readText, startDownload } from '../core/api'
+  import { app } from './app.svelte'
   import Markdown from './Markdown.svelte'
 
   let { media, onclose }: { media: MediaRef; onclose: () => void } = $props()
@@ -14,8 +15,8 @@
   $effect(() => {
     let alive = true
     const load = media.kind === 'image'
-      ? readImage(media.path).then((u) => (imageUrl = u))
-      : readFile(media.path).then((f) => (text = decodeDataUrlText(f.data_url)))
+      ? readImage(media.path, app.profile).then((u) => (imageUrl = u))
+      : readText(media.path, app.profile).then((t) => (text = t))
     load
       .catch((e) => alive && (error = (e as Error).message))
       .finally(() => alive && (loading = false))
@@ -38,7 +39,7 @@
     {#if media.kind === 'html'}
       <label class="scripts"><input type="checkbox" bind:checked={allowScripts} /> Scripts</label>
     {/if}
-    <a class="btn dl" href={downloadUrl(media.path)} download={media.name}>Download</a>
+    <button class="btn dl" onclick={() => startDownload(media.path, media.name, app.profile).catch((e) => app.flash((e as Error).message || 'Download failed'))} data-testid="file-download">Download</button>
   </header>
   <div class="body" class:frame={media.kind === 'html' && !loading && !error}>
     {#if loading}
