@@ -2,6 +2,7 @@
   /** The chat list beside the open chat (wide screens) or slid over it (phones). */
   import { app } from './app.svelte'
   import { relativeTime } from './format'
+  import ContextMeter from './ContextMeter.svelte'
 
   let { overlay = false }: { overlay?: boolean } = $props()
   let query = $state('')
@@ -45,6 +46,7 @@
             <span class="dot" title="Working" aria-label="Working"></span>
           {/if}
           <span class="time">{relativeTime(row.sortKey)}</span>
+          {#if app.context[row.id]}<ContextMeter ctx={app.context[row.id]} size="mini" stale={!row.live} />{/if}
         </span>
       </a>
     {/each}

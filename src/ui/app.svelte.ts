@@ -12,6 +12,8 @@ import {
   pinSession,
   listStoredSessions,
   setSessionUnread,
+  compressionConfig,
+  type CompressionConfig,
   setSessionArchived,
   deleteSession,
   uuid,
@@ -190,6 +192,34 @@ interface JoinResult {
 }
 
 const SETTINGS_KEY = 'talaria.settings'
+const CONTEXT_KEY = 'talaria.context'
+
+/** How full a chat's context is, as Hermes last reported it. */
+export interface ContextSize {
+  used: number
+  max: number
+  estimated: boolean
+  /** When it was reported (ms). */
+  at: number
+}
+
+function loadContext(): Record<string, ContextSize> {
+  try {
+    const v = JSON.parse(localStorage.getItem(CONTEXT_KEY) || '{}')
+    return v && typeof v === 'object' ? v : {}
+  } catch {
+    return {}
+  }
+}
+
+/** Where Hermes compacts (tokens): the configured share of the window, never under 75% below 512K. */
+export function compactAt(max: number, c: CompressionConfig | null): number | null {
+  if (!max || (c && !c.enabled)) return null
+  const base = c?.threshold ?? 0.5
+  const pct = max < 512_000 ? Math.max(base, 0.75) : base
+  const at = Math.round(max * pct)
+  return c?.thresholdTokens ? Math.min(at, c.thresholdTokens) : at
+}
 const REVIEWS_KEY = 'talaria.reviews'
 
 function loadReviews(): Record<string, { text: string; at: number }[]> {
@@ -361,7 +391,7 @@ export class AppState {
     if (!this.activeTimer) {
       this.activeTimer = setInterval(() => {
         if (document.visibilityState === 'visible' && this.conn === 'open') {
-          void this.refreshActive()
+          void this.refreshActive().then(() => this.refreshOtherContexts())
           void this.refreshChatProcs()
         }
       }, 10_000)
@@ -392,6 +422,7 @@ export class AppState {
   // ── connection lifecycle ───────────────────────────────────────────
 
   private async onConnected() {
+    void this.refreshCompression()
     await Promise.all([this.refreshProfiles(), this.refreshSessions(), this.refreshActive()])
     this.onRoute()
     // Live updates may have been missed while disconnected: refresh in the background.
@@ -583,6 +614,54 @@ export class AppState {
     this.navigate(storedId ? `#/s/${encodeURIComponent(storedId)}` : '#/new')
   }
 
+  // ── context size per chat ──────────────────────────────────────────
+
+  /** Last known context size per chat (stored id), kept on the device. */
+  context = $state<Record<string, ContextSize>>(loadContext())
+  /** Hermes's compaction settings for the current profile. */
+  compression = $state<CompressionConfig | null>(null)
+
+  /** Record a usage report ({context_used, context_max, …}) for a chat. */
+  noteUsage(storedId: string | null | undefined, usage: unknown) {
+    if (!storedId || !usage || typeof usage !== 'object') return
+    const u = usage as Record<string, unknown>
+    const used = Number(u.context_used || 0)
+    const max = Number(u.context_max || 0)
+    if (!used || !max) return
+    const prev = this.context[storedId]
+    if (prev && prev.used === used && prev.max === max) return
+    this.context = { ...this.context, [storedId]: { used, max, estimated: u.context_estimated === true, at: Date.now() } }
+    try {
+      const entries = Object.entries(this.context).sort((a, b) => b[1].at - a[1].at).slice(0, 300)
+      localStorage.setItem(CONTEXT_KEY, JSON.stringify(Object.fromEntries(entries)))
+    } catch {
+      /* storage unavailable */
+    }
+  }
+
+  async refreshCompression() {
+    try {
+      this.compression = await compressionConfig(this.profile)
+    } catch {
+      /* keep the default rule */
+    }
+  }
+
+  private contextTick = 0
+  /** Context of running chats that aren't open (one small request each, about once a minute). */
+  private async refreshOtherContexts() {
+    if (++this.contextTick % 6 !== 1) return
+    for (const l of Object.values(this.live)) {
+      if (l.id === this.chat?.liveId) continue
+      try {
+        const u = await this.gw.request<Record<string, unknown>>('session.usage', { session_id: l.id }, 10_000)
+        this.noteUsage(l.sessionKey, u)
+      } catch {
+        /* closed meanwhile */
+      }
+    }
+  }
+
   /** Text to add to the message box as a quote (from a selection in the chat). */
   quoteDraft = $state<string | null>(null)
 
@@ -652,7 +731,9 @@ export class AppState {
   async chatUsage(): Promise<ChatUsage | null> {
     const chat = this.chat
     if (!chat?.liveId || this.conn !== 'open') return null
-    return this.gw.request<ChatUsage>('session.usage', { session_id: chat.liveId }, 20_000)
+    const u = await this.gw.request<ChatUsage>('session.usage', { session_id: chat.liveId }, 20_000)
+    this.noteUsage(chat.storedId, u)
+    return u
   }
 
   /** Throw away what is on screen and load the chat from Hermes again (same as opening another chat and coming back). */
@@ -725,6 +806,7 @@ export class AppState {
   setProfile(name: string | null) {
     if (name === this.profile) return
     this.profile = name
+    void this.refreshCompression()
     try {
       if (name) localStorage.setItem(PROFILE_KEY, name)
       else localStorage.removeItem(PROFILE_KEY)
@@ -1211,6 +1293,10 @@ export class AppState {
         if (this.chat && ev.session_id === this.chat.liveId) this.applyInfo(this.chat, p)
         return
       }
+      case 'session.usage': {
+        this.noteUsage(this.storedIdFor(ev.session_id), p.usage)
+        return
+      }
       case 'review.summary': {
         // After a reply, Hermes's self-improvement review saved skills or memories.
         const text = typeof p.text === 'string' ? p.text.trim() : ''
@@ -1241,6 +1327,7 @@ export class AppState {
       }
     }
     // A turn cannot finish while it waits for an answer: its cards are settled.
+    if (ev.type === 'message.complete' && ev.session_id && p.usage) this.noteUsage(this.storedIdFor(ev.session_id), p.usage)
     if (ev.type === 'message.complete' && ev.session_id) {
       const sid = ev.session_id
       this.dropPrompts((p) => p.sessionId !== sid)
@@ -1530,6 +1617,7 @@ export class AppState {
     if (str(info.title) && !chat.title) chat.title = str(info.title)
     if (typeof info.yolo === 'boolean') chat.info.yolo = info.yolo
     if (str(info.approval_mode)) chat.info.approvalMode = str(info.approval_mode)
+    if (info.usage) this.noteUsage(chat.storedId ?? (str(info.stored_session_id) || null), info.usage)
   }
 
   // ── edit / retry ───────────────────────────────────────────────────

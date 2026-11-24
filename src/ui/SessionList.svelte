@@ -2,6 +2,7 @@
   import { app } from './app.svelte'
   import { relativeTime } from './format'
   import { searchChats, type ChatSearchHit } from '../core/api'
+  import ContextMeter from './ContextMeter.svelte'
   import Sheet from './Sheet.svelte'
   import ChatActions from './ChatActions.svelte'
 
@@ -133,6 +134,7 @@
           <span class="badge working">Working</span>
         {/if}
         <span class="time">{relativeTime(row.sortKey)}</span>
+        {#if app.context[row.id]}<ContextMeter ctx={app.context[row.id]} size="mini" stale={!row.live} />{/if}
       </div>
     </a>
       <button

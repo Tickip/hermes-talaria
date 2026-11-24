@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { app, type ChatUsage } from './app.svelte'
+  import { app, compactAt, type ChatUsage } from './app.svelte'
   import { compactNumber } from './format'
 
   let usage = $state<ChatUsage | null>(null)
@@ -19,6 +19,7 @@
   })
 
   const pct = $derived(Math.max(0, Math.min(100, usage?.context_percent ?? 0)))
+  const compactTokens = $derived(usage?.context_max ? compactAt(usage.context_max, app.compression) : null)
 </script>
 
 <div class="usage" data-testid="chat-usage">
@@ -38,7 +39,7 @@
         </div>
         <div class="sub">
           {compactNumber(usage.context_used)} of {compactNumber(usage.context_max)} tokens{usage.context_estimated ? ' (estimated)' : ''}.
-          {#if pct >= 80}Hermes will soon summarise older messages to make room.{/if}
+          {#if compactTokens}Hermes compacts at about {compactNumber(compactTokens)} ({Math.round((compactTokens / (usage.context_max ?? 1)) * 100)}%).{/if}
         </div>
       </div>
     {/if}

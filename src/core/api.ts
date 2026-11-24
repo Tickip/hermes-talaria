@@ -399,6 +399,26 @@ export async function listArchivedSessions(profile: string | null): Promise<Stor
   return page.sessions ?? []
 }
 
+/** When Hermes compacts a conversation (config.yaml `compression`). */
+export interface CompressionConfig {
+  enabled: boolean
+  /** Share of the context window, e.g. 0.5. */
+  threshold: number
+  /** Optional absolute cap in tokens. */
+  thresholdTokens: number | null
+}
+
+export async function compressionConfig(profile: string | null): Promise<CompressionConfig | null> {
+  const q = profile ? `?${new URLSearchParams({ profile })}` : ''
+  const res = await api(`/api/config${q}`)
+  if (!res.ok) return null
+  const cfg = (await res.json()) as { compression?: Record<string, unknown> }
+  const c = cfg.compression ?? {}
+  const t = Number(c.threshold)
+  const tt = Number(c.threshold_tokens)
+  return { enabled: c.enabled !== false, threshold: t > 0 && t <= 1 ? t : 0.5, thresholdTokens: tt > 0 ? tt : null }
+}
+
 /** Hermes's read-state watermark (shared with the desktop app): read = no dot until new activity. */
 export async function setSessionUnread(id: string, unread: boolean, profile: string | null): Promise<void> {
   await patchSession(id, { unread }, profile, unread ? 'Marking unread' : 'Marking read')

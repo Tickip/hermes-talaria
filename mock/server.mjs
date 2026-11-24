@@ -189,6 +189,18 @@ function settle(s, id, result) {
   return true
 }
 
+/** What session.usage reports (and message.complete / session info carry). */
+function usageFor(s) {
+  const n = s.messages.length
+  const used = 9000 + n * 300
+  return {
+    model: s.model, input: 12000 + n * 900, output: 800 + n * 160, reasoning: n * 40, prompt: 12000 + n * 900,
+    completion: 800 + n * 160, total: 12800 + n * 1060, calls: Math.max(1, Math.ceil(n / 2)),
+    context_used: used, context_max: 32768, context_percent: Math.min(100, Math.round((used / 32768) * 100)),
+    context_source: 'provider_usage', context_estimated: false, avg_latency_s: 2.4, avg_tps: 38.5,
+  }
+}
+
 function snapshot(s, omit = false) {
   if (!omit) state.fullReads += 1
   return {
@@ -200,7 +212,7 @@ function snapshot(s, omit = false) {
     messages_omitted: omit,
     running: s.running,
     status: s.status,
-    info: { title: s.title, model: s.model, provider: s.provider, reasoning_effort: s.reasoning, yolo: s.yolo, approval_mode: state.approvalModes[s.profile] || 'manual' },
+    info: { title: s.title, model: s.model, provider: s.provider, reasoning_effort: s.reasoning, yolo: s.yolo, approval_mode: state.approvalModes[s.profile] || 'manual', usage: usageFor(s) },
     queued: s.queue.length ? { user: s.queue[0] } : null,
     inflight: s.running ? { assistant: s.inflight, user: s.inflightUser || '', streaming: true } : null,
     open_requests: [...s.open.values()].map((r) => ({ id: r.id, method: r.method, params: r.params })),
@@ -284,7 +296,7 @@ async function runTurn(s, rawText, { streamOpts } = {}) {
   s.running = false
   s.status = 'idle'
   s.inflight = ''
-  emit(s, 'message.complete', { text: reply, status: 'complete' })
+  emit(s, 'message.complete', { text: reply, status: 'complete', usage: usageFor(s) })
   broadcast('sessions.changed', {})
   // Hermes runs queued messages one after another.
   if (s.queue.length) {
@@ -319,13 +331,7 @@ const methods = {
   'session.usage': (ws, p) => {
     const s = state.live.get(p.session_id)
     if (!s) throw rpcError(4007, 'session not found')
-    const n = s.messages.length
-    return {
-      model: s.model, input: 12000 + n * 900, output: 800 + n * 160, reasoning: n * 40, prompt: 12000 + n * 900,
-      completion: 800 + n * 160, total: 12800 + n * 1060, calls: Math.max(1, Math.ceil(n / 2)),
-      context_used: 9000 + n * 300, context_max: 32768, context_percent: Math.min(100, Math.round(((9000 + n * 300) / 32768) * 100)),
-      context_source: 'provider_usage', context_estimated: false, avg_latency_s: 2.4, avg_tps: 38.5,
-    }
+    return usageFor(s)
   },
   // Background processes (tools/process_registry): owned by the chat that started them.
   'process.list': (ws, p) => {
@@ -949,6 +955,8 @@ const server = http.createServer(async (req, res) => {
     state.tickets.add(t)
     return json(res, 200, { ticket: t, ttl_seconds: 30 })
   }
+  // Config (only what Talaria reads): when Hermes compacts.
+  if (path === '/api/config' && req.method === 'GET') return json(res, 200, { compression: { enabled: true, threshold: 0.5, threshold_tokens: null } })
   // Scheduled jobs, as /api/cron/* serves them.
   if (path === '/api/cron/jobs' && req.method === 'GET') return json(res, 200, [...state.cron.values()].map(publicJob))
   const cm = path.match(/^\/api\/cron\/jobs\/([^/]+)(?:\/(runs|pause|resume|trigger|cancel))?$/)

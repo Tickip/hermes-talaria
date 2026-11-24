@@ -10,6 +10,7 @@
   import Approvals from './Approvals.svelte'
   import ChatUsageView from './ChatUsageView.svelte'
   import ChatProcessesView from './ChatProcessesView.svelte'
+  import ContextMeter from './ContextMeter.svelte'
   import { withReviews, type Item } from '../core/transcript'
 
   let { chat }: { chat: ChatState } = $props()
@@ -144,6 +145,11 @@
     {chat.title || 'Chat'}
     {#if app.profile}<span class="profile-sub">{app.profileLabel()}</span>{/if}
   </div>
+  {#if chat.storedId && app.context[chat.storedId]}
+    <button class="ctx-btn" onclick={() => (sheet = 'usage')} aria-label="Context in use">
+      <ContextMeter ctx={app.context[chat.storedId]} />
+    </button>
+  {/if}
   {#if chat.runningProcs > 0}
     <button class="procs-chip" onclick={() => (sheet = 'processes')} aria-label={`${chat.runningProcs} running in the background`} data-testid="procs-chip">
       ⚙️ {chat.runningProcs}
@@ -299,6 +305,7 @@
   .menu input { width: 20px; height: 20px; }
   .menu-item { text-align: left; border: 0; background: transparent; min-height: 40px; padding: 0; font-size: 15px; color: var(--text); overflow-wrap: anywhere; }
   .warn { color: var(--warn); }
+  .ctx-btn { border: 0; background: transparent; padding: 6px 4px; min-height: 40px; border-radius: 8px; flex: none; }
   .hnotice { display: flex; align-items: center; gap: 8px; margin: 8px 12px 0; padding: 6px 6px 6px 12px; border-radius: 10px; background: var(--bg-raised); border: 1px solid var(--border); font-size: 14px; color: var(--text-dim); }
   .hnotice span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .hnotice.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
