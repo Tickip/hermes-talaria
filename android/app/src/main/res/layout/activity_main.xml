@@ -4,10 +4,64 @@
     android:layout_height="match_parent"
     android:background="@color/bg">
 
-    <WebView
-        android:id="@+id/web"
+    <!-- The update bar sits above the page, not on top of it: while it shows, the page
+         is pushed down instead of covered, so Talaria's message box at the bottom (and
+         its top bar) stay usable. The bar has a × and only comes back for a newer version. -->
+    <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="match_parent" />
+        android:layout_height="match_parent"
+        android:orientation="vertical">
+
+        <!-- "New app version x.y.z available": shown when GitHub has a newer build. -->
+        <LinearLayout
+            android:id="@+id/update_bar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@color/accent"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:minHeight="48dp"
+            android:orientation="horizontal"
+            android:paddingStart="16dp"
+            android:paddingEnd="4dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/update_text"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:textColor="@color/on_accent"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/update_download"
+                style="@android:style/Widget.Material.Button.Borderless"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/update_download"
+                android:textColor="@color/on_accent"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/update_dismiss"
+                style="@android:style/Widget.Material.Button.Borderless"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:minWidth="48dp"
+                android:contentDescription="@string/update_dismiss"
+                android:text="×"
+                android:textColor="@color/on_accent"
+                android:textSize="20sp" />
+        </LinearLayout>
+
+        <WebView
+            android:id="@+id/web"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+    </LinearLayout>
 
     <ProgressBar
         android:id="@+id/progress"

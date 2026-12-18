@@ -19,6 +19,10 @@ import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
 
+/**
+ * Server address, notifications, app lock, and "Check for updates", which offers
+ * Update here when GitHub has a newer version of the app.
+ */
 class SettingsActivity : Activity() {
     private lateinit var prefs: Prefs
 
@@ -113,10 +117,60 @@ class SettingsActivity : Activity() {
             } else false
         }
 
+        setUpUpdateCheck()
+
         dashboard.setOnFocusChangeListener { _, focused ->
             if (!focused) {
                 prefs.dashboardOverride = dashboard.text.toString().trim().let { if (it.isEmpty()) "" else Prefs.normalize(it) ?: "" }
                 WatchService.sync(this)
+            }
+        }
+    }
+
+    private fun setUpUpdateCheck() {
+        findViewById<TextView>(R.id.version).text = getString(R.string.version, BuildConfig.VERSION_NAME)
+        val check = findViewById<Button>(R.id.check_updates)
+        val status = findViewById<TextView>(R.id.update_status)
+        val updateNow = findViewById<Button>(R.id.update_now)
+
+        fun offer(name: String) {
+            status.text = getString(R.string.update_available, name)
+            status.visibility = View.VISIBLE
+            updateNow.visibility = View.VISIBLE
+        }
+
+        // Already known from an earlier check (even if its bar was dismissed).
+        val known = prefs.availableVersionName
+        if (known != null && prefs.availableVersionCode > BuildConfig.VERSION_CODE) offer(known)
+
+        // The download, progress and install happen on the main screen's bar.
+        updateNow.setOnClickListener {
+            startActivity(
+                Intent(this, MainActivity::class.java)
+                    .setAction(MainActivity.ACTION_INSTALL_UPDATE)
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            )
+            finish()
+        }
+
+        // A manual check: no hourly limit, and a dismissed version comes back.
+        check.setOnClickListener {
+            check.isEnabled = false
+            updateNow.visibility = View.GONE
+            status.text = getString(R.string.update_checking)
+            status.visibility = View.VISIBLE
+            prefs.lastUpdateCheck = System.currentTimeMillis()
+            UpdateCheck.request(prefs) { remote ->
+                if (isFinishing || isDestroyed) return@request
+                check.isEnabled = true
+                when {
+                    remote == null -> status.text = getString(R.string.update_check_failed)
+                    remote.versionCode > BuildConfig.VERSION_CODE -> {
+                        prefs.dismissedVersionCode = 0
+                        offer(remote.versionName)
+                    }
+                    else -> status.text = getString(R.string.update_up_to_date, BuildConfig.VERSION_NAME)
+                }
             }
         }
     }

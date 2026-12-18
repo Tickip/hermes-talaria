@@ -12,8 +12,14 @@ android {
         minSdk = 26
         // 34: keeps the classic (non edge-to-edge) window so the keyboard resizes the page.
         targetSdk = 34
-        versionCode = 5
-        versionName = "0.5.0"
+        // The one place the version lives; the app reads it from BuildConfig, and CI
+        // publishes it as version.json next to the APK for the in-app update check.
+        versionCode = 6
+        versionName = "0.6.0"
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     // Release signing comes from the environment (GitHub secrets in CI) and is
@@ -54,6 +60,8 @@ android {
 
 dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // FileProvider, for handing a downloaded update to Android's installer.
+    implementation("androidx.core:core:1.1.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

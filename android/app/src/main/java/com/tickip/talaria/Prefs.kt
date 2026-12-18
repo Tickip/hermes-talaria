@@ -3,7 +3,7 @@ package com.tickip.talaria
 import android.content.Context
 import android.net.Uri
 
-/** Server address and the last page shown, so a cold start reopens where you were. */
+/** Server address, the last page shown (so a cold start reopens where you were), settings and the update check. */
 class Prefs(context: Context) {
     private val sp = context.getSharedPreferences("talaria", Context.MODE_PRIVATE)
 
@@ -43,6 +43,25 @@ class Prefs(context: Context) {
     var dashboardOverride: String
         get() = sp.getString("dashboard_url", "") ?: ""
         set(value) = sp.edit().putString("dashboard_url", value).apply()
+
+    /** When the app last asked GitHub for a newer version (ms since epoch; 0 = never). */
+    var lastUpdateCheck: Long
+        get() = sp.getLong("update_checked_at", 0L)
+        set(value) = sp.edit().putLong("update_checked_at", value).apply()
+
+    /** The newest version seen on GitHub, kept so the bar can show between checks. */
+    var availableVersionCode: Int
+        get() = sp.getInt("update_code", 0)
+        set(value) = sp.edit().putInt("update_code", value).apply()
+
+    var availableVersionName: String?
+        get() = sp.getString("update_name", null)
+        set(value) = sp.edit().putString("update_name", value).apply()
+
+    /** The version whose bar was dismissed; it stays hidden until a newer one is posted. */
+    var dismissedVersionCode: Int
+        get() = sp.getInt("update_dismissed", 0)
+        set(value) = sp.edit().putInt("update_dismissed", value).apply()
 
     /** The dashboard the watcher should use, or null when there is no server yet. */
     val dashboardUrl: String?

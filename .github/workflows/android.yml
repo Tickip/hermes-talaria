@@ -44,13 +44,23 @@ jobs:
         env:
           TALARIA_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: ./gradlew assembleRelease --no-daemon
+      # Only a build signed with the release key is published: the app's self-update
+      # refuses an APK signed with any other key. version.json (read from
+      # build.gradle.kts) is what the installed app checks for a newer versionCode.
       - name: Publish to the android-latest release
         if: steps.key.outputs.signed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp android/app/build/outputs/apk/release/app-release.apk talaria-android.apk
+          code="$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' android/app/build.gradle.kts | head -n1)"
+          name="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' android/app/build.gradle.kts | head -n1)"
+          test -n "$code" && test -n "$name"
+          printf '{"versionCode": %s, "versionName": "%s"}\n' "$code" "$name" > version.json
+          cat version.json
           gh release view android-latest >/dev/null 2>&1 || \
             gh release create android-latest --title "Talaria Android (latest)" \
-              --notes "Latest build of the Talaria Android app from main. Install talaria-android.apk on your phone." --prerelease
+              --notes "Latest build of the Talaria Android app from main. Install talaria-android.apk on your phone; after that the app offers its own updates." --prerelease
+          # The APK first, then version.json: the app never sees a version whose APK is not up yet.
           gh release upload android-latest talaria-android.apk --clobber
+          gh release upload android-latest version.json --clobber

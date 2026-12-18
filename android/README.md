@@ -15,7 +15,11 @@ It works with:
    your browser the first time.
 3. Open **Talaria**, enter your server address (or tap a preset), and sign in.
 
-Long-press the app icon for **Server settings** and **Reload**.
+Long-press the app icon for **Server settings**, **Reload** and **Updates**
+(check for a newer version of the app).
+
+After this first install the app updates itself (see below), from version 0.6.0
+on. Version 0.5.0 and older have no updater: install 0.6.0 by hand once.
 
 ## What it does
 
@@ -38,6 +42,27 @@ Long-press the app icon for **Server settings** and **Reload**.
 - Microphone permission for pages that ask for it
 - **Notifications** when Hermes needs you (approval, question, password) or a
   reply finishes, even with the app closed (see below)
+- **Updates itself** when a newer build is published (see below)
+
+## Updates
+
+The app checks the `android-latest` release on GitHub for a newer version of
+itself when you open it or come back to it (at most once an hour). When there is
+one, a bar at the top says **New app version x.y.z available**; the page moves
+down for it rather than being covered, so the message box stays usable. Tap
+**Update** to download it, or **×** to hide the bar until a newer version than
+that one is posted. **Updates** (long-press the icon) or **Server settings →
+Check for updates** checks right away and brings a hidden version back.
+
+Before handing the download to Android it checks that it is Talaria, newer than
+what is installed, and signed with the same key; anything else is deleted. The
+first time, Android asks you to allow Talaria to install apps, and it always asks
+you to confirm the install itself: that last tap is Android's and cannot be
+skipped for an app from outside the Play Store.
+
+This updates the app, the native shell around the page. The chat screen itself
+(Talaria or the Hermes Webapp) comes from your server and updates when you run
+`./install.sh` there, not through the app.
 
 ## Notifications
 
@@ -81,7 +106,11 @@ cd android
 ```
 
 GitHub Actions builds every change under `android/` and updates the
-`android-latest` release.
+`android-latest` release: `talaria-android.apk` and `version.json`
+(`{"versionCode": N, "versionName": "x.y.z"}`, read from
+`app/build.gradle.kts`), which installed apps check for updates. Raise
+`versionCode` and `versionName` there for every release you want phones to be
+offered; only builds signed with the release key are published.
 
 ### Signing
 

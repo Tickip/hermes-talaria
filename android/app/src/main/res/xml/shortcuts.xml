@@ -20,4 +20,15 @@
             android:targetPackage="com.tickip.talaria"
             android:targetClass="com.tickip.talaria.MainActivity" />
     </shortcut>
+    <shortcut
+        android:shortcutId="check_updates"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_update"
+        android:shortcutShortLabel="@string/shortcut_check_updates"
+        android:shortcutLongLabel="@string/check_updates">
+        <intent
+            android:action="com.tickip.talaria.CHECK_UPDATE"
+            android:targetPackage="com.tickip.talaria"
+            android:targetClass="com.tickip.talaria.MainActivity" />
+    </shortcut>
 </shortcuts>
