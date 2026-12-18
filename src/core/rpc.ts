@@ -80,6 +80,13 @@ export class Gateway {
    * lacks may still be answered by a legacy fallback, so "unknown method" is not a reliable sign.
    */
   canonical = false
+  /**
+   * The Hermes profile the app's chats live in (null = the dashboard's own). On the session gateway a
+   * session belongs to one profile's authority, so every per-session verb must name it, not just
+   * session.create: without it the request lands on the launch profile, which never subscribed the
+   * session and answers `permission_denied` (field=subscription).
+   */
+  profile: string | null = null
   /** This connection's `gateway.ready` has arrived (it decides `canonical`). */
   private readySeen = false
   private ws: SocketLike | null = null
@@ -273,6 +280,9 @@ export class Gateway {
 
   request<T = unknown>(method: string, params: Record<string, unknown> = {}, timeoutMs?: number): Promise<T> {
     const id = `t${this.nextId++}`
+    if (this.canonical && this.profile && typeof params.session_id === 'string' && !('profile' in params)) {
+      params = { ...params, profile: this.profile }
+    }
     return new Promise<T>((resolve, reject) => {
       try {
         this.send({ jsonrpc: '2.0', id, method, params })

@@ -109,6 +109,33 @@ describe('Gateway', () => {
     expect(gw.canonical).toBe(true)
   })
 
+  it('on the session gateway, per-session verbs name the chat\'s profile', async () => {
+    const { gw, sockets } = setup()
+    gw.profile = 'hostops'
+    gw.start(); await flush(); sockets[0].open()
+    sockets[0].push({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: { session_authority: true } } })
+    sockets[0].ackAll(); await flush()
+    void gw.request('prompt.submit', { session_id: 's1', text: 'hi' })
+    expect(sockets[0].sent.at(-1)).toMatchObject({ method: 'prompt.submit', params: { session_id: 's1', text: 'hi', profile: 'hostops' } })
+    void gw.request('session.mutate', { session_id: 's1', profile: 'voice' })
+    expect(sockets[0].sent.at(-1)!.params).toMatchObject({ profile: 'voice' }) // an explicit profile wins
+    void gw.request('session.list', { limit: 5 })
+    expect(sockets[0].sent.at(-1)!.params).not.toHaveProperty('profile') // only verbs about one chat
+  })
+
+  it('the legacy dialect and the dashboard profile send no profile', async () => {
+    const { gw, sockets } = setup()
+    gw.profile = 'hostops'
+    gw.start(); await flush(); sockets[0].open(); sockets[0].ackAll(); await flush()
+    expect(gw.canonical).toBe(false)
+    void gw.request('prompt.submit', { session_id: 's1', text: 'hi' })
+    expect(sockets[0].sent.at(-1)!.params).not.toHaveProperty('profile')
+    gw.profile = null
+    gw.canonical = true
+    void gw.request('prompt.submit', { session_id: 's1', text: 'hi' })
+    expect(sockets[0].sent.at(-1)!.params).not.toHaveProperty('profile')
+  })
+
   it('a ping Hermes refuses does not drop a working connection', async () => {
     const { gw, sockets, timers } = setup()
     gw.start(); await flush(); sockets[0].open(); sockets[0].ackAll(); await flush()

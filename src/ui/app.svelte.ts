@@ -355,6 +355,7 @@ export class AppState {
       })
     }
     this.gw = new Gateway({ url: gatewayUrl, isAuthError: (e) => e instanceof AuthRequiredError })
+    this.gw.profile = this.profile
     this.gw.onState((s) => {
       this.conn = s
       if (s === 'auth-required') this.auth = 'signed-out'
@@ -848,6 +849,7 @@ export class AppState {
   setProfile(name: string | null) {
     if (name === this.profile) return
     this.profile = name
+    this.gw.profile = name
     void this.refreshCompression()
     try {
       if (name) localStorage.setItem(PROFILE_KEY, name)
