@@ -76,9 +76,12 @@ export class Gateway {
   /**
    * Hermes's newer session gateway (`dashboard.sessions: gateway`, the default since late 2026)
    * speaks a stricter dialect: closed parameter sets, generation-stamped controls, approvals as
-   * events. It has no `client.capabilities`, which is how we tell the two apart on connect.
+   * events. It says so in its first frame (`gateway.ready` with `session_authority: true`); verbs it
+   * lacks may still be answered by a legacy fallback, so "unknown method" is not a reliable sign.
    */
   canonical = false
+  /** This connection's `gateway.ready` has arrived (it decides `canonical`). */
+  private readySeen = false
   private ws: SocketLike | null = null
   private nextId = 1
   private pending = new Map<string, Pending>()
@@ -166,6 +169,7 @@ export class Gateway {
       return
     }
     if (!this.wanted) return
+    this.readySeen = false
     const ws = this.opts.socketFactory(url)
     this.ws = ws
     ws.onopen = () => {
@@ -194,11 +198,10 @@ export class Gateway {
   private async afterOpen() {
     try {
       await this.request('client.capabilities', { server_requests: true }, 10_000)
-      this.canonical = false
+      if (!this.readySeen) this.canonical = false
     } catch (e) {
-      // -32601: the session gateway, which has no such verb. Anything else: an older server
-      // where approvals fall back to session snapshots.
-      this.canonical = isUnknownMethod(e)
+      // No ready frame: guess from the refusal (-32601 = a gateway without the legacy fallback).
+      if (!this.readySeen) this.canonical = isUnknownMethod(e)
     }
     this.attempt = 0
     this.setState('open')
@@ -314,6 +317,10 @@ export class Gateway {
     const method = frame.method as string | undefined
     if (method === 'event') {
       const params = frame.params as GatewayEvent
+      if (params?.type === 'gateway.ready') {
+        this.readySeen = true
+        this.canonical = (params.payload as Record<string, unknown> | undefined)?.session_authority === true
+      }
       if (params && typeof params.type === 'string') for (const fn of this.eventHandlers) fn(params)
       return
     }

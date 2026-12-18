@@ -78,17 +78,35 @@ describe('Gateway', () => {
     expect(opened).toBe(2)
   })
 
-  it("detects Hermes's session gateway (no client.capabilities) and pings it with its own verb", async () => {
+  it("detects Hermes's session gateway from its ready frame, even when the legacy fallback answers the handshake", async () => {
     const { gw, sockets, timers } = setup()
     gw.start(); await flush(); sockets[0].open()
-    const caps = sockets[0].sent[0]
-    sockets[0].push({ jsonrpc: '2.0', id: caps.id, error: { code: -32601, message: 'unknown method: client.capabilities' } })
+    sockets[0].push({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: { session_authority: true } } })
+    sockets[0].ackAll() // client.capabilities succeeds (legacy fallback), as on real Hermes
     await flush()
     expect(gw.state).toBe('open')
     expect(gw.canonical).toBe(true)
     timers.at(-1)!() // ping timer
     await flush()
     expect(sockets[0].sent.at(-1)).toMatchObject({ method: 'ping', params: {} })
+  })
+
+  it('an older Hermes (ready frame without session_authority) stays on the legacy dialect', async () => {
+    const { gw, sockets } = setup()
+    gw.start(); await flush(); sockets[0].open()
+    sockets[0].push({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: { change_events: true } } })
+    sockets[0].ackAll()
+    await flush()
+    expect(gw.canonical).toBe(false)
+  })
+
+  it('with no ready frame, a -32601 handshake still means the gateway', async () => {
+    const { gw, sockets } = setup()
+    gw.start(); await flush(); sockets[0].open()
+    const caps = sockets[0].sent[0]
+    sockets[0].push({ jsonrpc: '2.0', id: caps.id, error: { code: -32601, message: 'unknown method: client.capabilities' } })
+    await flush()
+    expect(gw.canonical).toBe(true)
   })
 
   it('a ping Hermes refuses does not drop a working connection', async () => {

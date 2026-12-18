@@ -871,7 +871,7 @@ export class AppState {
       try {
         rows = (await listStoredSessions(this.profile)) as unknown as Record<string, unknown>[]
       } catch {
-        const res = await this.gw.request<{ sessions: Record<string, unknown>[] }>('session.list', this.scoped({ limit: 500 }))
+        const res = await this.gw.request<{ sessions: Record<string, unknown>[] }>('session.list', this.scoped(this.gw.canonical ? { scope: 'stored', limit: 200 } : { limit: 500 }))
         rows = res.sessions ?? []
       }
       if (profileAtRequest !== this.profile) return
@@ -1812,7 +1812,7 @@ export class AppState {
     const chat = this.chat
     const body = text.trim()
     if (!chat?.liveId || !body) return
-    const res = await this.gw.request<{ status: string; text?: string }>('session.steer', { session_id: chat.liveId, text: body, ...this.generationOf(chat) })
+    const res = await this.gw.request<{ status: string; text?: string }>('session.steer', { session_id: chat.liveId, text: body, ...(await this.freshGenerationOf(chat)) })
     if (res.status === 'rejected') throw new Error("Hermes couldn't take that mid-turn. Send it again when it finishes.")
     addUserMessage(chat.transcript, body, undefined, true)
     this.lastChatEventAt = Date.now()

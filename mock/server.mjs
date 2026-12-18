@@ -613,7 +613,11 @@ function rpcError(code, message) {
 
 // ── session gateway dialect ─────────────────────────────────────────────
 /** Legacy-only verbs the session gateway doesn't serve. */
-const GATEWAY_MISSING = new Set(['client.capabilities', 'gateway.ping', 'session.activate', 'session.branch', 'agents.list', 'pdf.attach', 'session.usage'])
+const GATEWAY_MISSING = new Set(['session.activate', 'session.branch', 'agents.list', 'session.usage'])
+// Like real Hermes (tui_gateway/ws_legacy_fallback.py): verbs the gateway lacks outside the session
+// namespaces are still answered by the legacy dispatcher, so client.capabilities and gateway.ping
+// succeed there. Talaria must not read their success as "older Hermes".
+const GATEWAY_FALLBACK = new Set(['client.capabilities', 'gateway.ping', 'pdf.attach'])
 /** Closed key sets: [required, optional]. Anything else is 4001 invalid_params. */
 const GATEWAY_KEYS = {
   'session.resume': [[], ['session_id', 'title', 'latest', 'workspace', 'source', 'editor', 'api_key', 'defer_history', 'omit_messages', 'cols', 'display_projection', 'profile']],
@@ -753,6 +757,10 @@ function onGatewayFrame(ws, frame) {
   const problems = gatewayProblems(frame.method, params)
   if (problems && process.env.MOCK_LOG) logRejection(frame.method, problems)
   if (problems) return reply({ error: { code: 4001, message: 'invalid_params', data: { reason: 'invalid_params', fields: problems } } })
+  if (GATEWAY_FALLBACK.has(frame.method)) {
+    if (frame.method === 'gateway.ping') return reply({ result: { ok: true } })
+    return reply({ result: methods[frame.method](ws, params) })
+  }
   const fn = gatewayMethods[frame.method] ?? methods[frame.method]
   if (!fn) return reply({ error: { code: -32601, message: `unknown method: ${frame.method}`, data: { reason: 'unknown_method' } } })
   try {
@@ -1330,7 +1338,7 @@ server.on('upgrade', (req, socket, head) => {
   }
   wss.handleUpgrade(req, socket, head, (ws) => {
     state.sockets.add(ws)
-    send(ws, { jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', session_id: '', payload: { replay_epoch: 'mock', change_events: true } } })
+    send(ws, { jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', session_id: '', payload: { replay_epoch: 'mock', change_events: true, ...(state.gateway ? { session_authority: true, reply_surface: true } : {}) } } })
     // Like tui_gateway/ws.py: pings and answers are handled by the reader at once;
     // RPCs run one at a time in arrival order. Reading a transcript costs time per message.
     ws.chain = Promise.resolve()
