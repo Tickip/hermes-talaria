@@ -77,4 +77,31 @@ describe('Gateway', () => {
     expect(gw.state).toBe('open')
     expect(opened).toBe(2)
   })
+
+  it("detects Hermes's session gateway (no client.capabilities) and pings it with its own verb", async () => {
+    const { gw, sockets, timers } = setup()
+    gw.start(); await flush(); sockets[0].open()
+    const caps = sockets[0].sent[0]
+    sockets[0].push({ jsonrpc: '2.0', id: caps.id, error: { code: -32601, message: 'unknown method: client.capabilities' } })
+    await flush()
+    expect(gw.state).toBe('open')
+    expect(gw.canonical).toBe(true)
+    timers.at(-1)!() // ping timer
+    await flush()
+    expect(sockets[0].sent.at(-1)).toMatchObject({ method: 'ping', params: {} })
+  })
+
+  it('a ping Hermes refuses does not drop a working connection', async () => {
+    const { gw, sockets, timers } = setup()
+    gw.start(); await flush(); sockets[0].open(); sockets[0].ackAll(); await flush()
+    expect(gw.canonical).toBe(false)
+    timers.at(-1)!()
+    await flush()
+    const ping = sockets[0].sent.at(-1)!
+    expect(ping.method).toBe('gateway.ping')
+    sockets[0].push({ jsonrpc: '2.0', id: ping.id, error: { code: -32601, message: 'unknown method' } })
+    await flush()
+    expect(gw.state).toBe('open')
+    expect(sockets).toHaveLength(1)
+  })
 })

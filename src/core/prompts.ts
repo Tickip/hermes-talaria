@@ -17,6 +17,8 @@ export interface ApprovalPrompt {
   choices: string[]
   /** Legacy snapshot approval without a request id: answered via approval.respond. */
   legacy?: boolean
+  /** Session-gateway ask: answered via approval.respond with this turn's generation. */
+  generation?: number
 }
 
 export interface ClarifyQuestion {
@@ -32,6 +34,8 @@ export interface ClarifyPrompt {
   sessionId: string
   questions: ClarifyQuestion[]
   answers: Record<string, string>
+  /** Session-gateway ask: answered via clarify.respond with this turn's generation. */
+  generation?: number
 }
 
 export interface SecretPrompt {
@@ -115,6 +119,42 @@ export function promptFromRequest(req: ServerRequest): Prompt | null {
     default:
       return null
   }
+}
+
+/**
+ * An ask from Hermes's session gateway: an `approval.request` / `clarify.request` event, or an
+ * entry of the resume snapshot's `prompts`. Same shape either way.
+ */
+export function promptFromShared(sessionId: string, p: Record<string, unknown>): Prompt | null {
+  const id = s(p.prompt_id)
+  const generation = p.execution_generation
+  if (!id || !sessionId || typeof generation !== 'number') return null
+  const choices = Array.isArray(p.choices) ? p.choices.filter((c): c is string => typeof c === 'string') : []
+  if (p.kind === 'approval') {
+    return {
+      kind: 'approval', id, sessionId, generation,
+      command: s(p.command), description: s(p.description),
+      choices: choices.length ? choices : ['once', 'deny'],
+    }
+  }
+  if (p.kind === 'clarify') {
+    const question = s(p.question).trim()
+    if (!question) return null
+    return {
+      kind: 'clarify', id, sessionId, generation, answers: {},
+      questions: [{ qid: id, question, choices, multiSelect: p.multi_select === true }],
+    }
+  }
+  return null
+}
+
+/** A clarify card's answers as the one string the session gateway takes. */
+export function clarifyAnswerText(prompt: ClarifyPrompt, answers: Record<string, string>): string {
+  if (prompt.questions.length === 1) return answers[prompt.questions[0].qid] ?? ''
+  return prompt.questions
+    .map((q) => (answers[q.qid] ? `${q.question}: ${answers[q.qid]}` : ''))
+    .filter(Boolean)
+    .join('\n')
 }
 
 /** Snapshot approval (session.resume `pending_approval`) for servers without request ids. */

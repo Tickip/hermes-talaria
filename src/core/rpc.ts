@@ -34,6 +34,11 @@ export class RpcError extends Error {
   }
 }
 
+/** Hermes doesn't have this method (JSON-RPC -32601): a feature this Hermes build lacks. */
+export function isUnknownMethod(e: unknown): boolean {
+  return e instanceof RpcError && e.code === -32601
+}
+
 export type ConnectionState = 'idle' | 'connecting' | 'open' | 'reconnecting' | 'auth-required' | 'closed'
 
 export interface SocketLike {
@@ -68,6 +73,12 @@ const OPEN = 1
 
 export class Gateway {
   state: ConnectionState = 'idle'
+  /**
+   * Hermes's newer session gateway (`dashboard.sessions: gateway`, the default since late 2026)
+   * speaks a stricter dialect: closed parameter sets, generation-stamped controls, approvals as
+   * events. It has no `client.capabilities`, which is how we tell the two apart on connect.
+   */
+  canonical = false
   private ws: SocketLike | null = null
   private nextId = 1
   private pending = new Map<string, Pending>()
@@ -183,8 +194,11 @@ export class Gateway {
   private async afterOpen() {
     try {
       await this.request('client.capabilities', { server_requests: true }, 10_000)
-    } catch {
-      /* older servers: approvals fall back to session snapshots */
+      this.canonical = false
+    } catch (e) {
+      // -32601: the session gateway, which has no such verb. Anything else: an older server
+      // where approvals fall back to session snapshots.
+      this.canonical = isUnknownMethod(e)
     }
     this.attempt = 0
     this.setState('open')
@@ -224,10 +238,12 @@ export class Gateway {
       this.pingTimer = this.opts.setTimer(async () => {
         if (this.state !== 'open') return
         try {
-          await this.request('gateway.ping', {}, 10_000)
+          await this.request(this.canonical ? 'ping' : 'gateway.ping', {}, 10_000)
           tick()
-        } catch {
-          if (this.state === 'open') this.reconnectNow()
+        } catch (e) {
+          // Hermes answered, just not with a pong: the link is alive.
+          if (e instanceof RpcError && e.code !== undefined) tick()
+          else if (this.state === 'open') this.reconnectNow()
         }
       }, this.opts.pingIntervalMs)
     }

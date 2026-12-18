@@ -28,3 +28,17 @@ from the one the dashboard was started with (see step 3).
 
 Paste the same prompt again: step 1 pulls the latest version and step 2 replaces
 the installed copy.
+
+## If a Hermes update breaks Talaria
+
+Newer Hermes runs dashboard chats through its session gateway (`dashboard.sessions: gateway`,
+the default since late 2026). Talaria 0.22.0 and later speak that. If a later Hermes change
+breaks chats again before Talaria catches up, you can switch Hermes back to the older dashboard
+socket. Add this to `~/.hermes/config.yaml`, then restart the dashboard:
+
+```yaml
+dashboard:
+  sessions: legacy
+```
+
+Remove it again once Talaria is updated.

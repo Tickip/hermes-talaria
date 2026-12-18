@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { login, openChat, resetMock, send } from './helpers'
+import { login, openChat, resetMock, send, GATEWAY } from './helpers'
 
 test.beforeEach(async ({ request }) => resetMock(request))
 
@@ -48,7 +48,9 @@ test('send a text file and a PDF', async ({ page, request }) => {
   await expect(page.getByTestId('pending-files')).toContainText('notes.txt')
   await expect(page.getByTestId('pending-files')).toContainText('paper.pdf')
   await send(page, 'read these')
-  await expect(page.getByText('[files: /home/hermes/uploads/notes.txt]').first()).toBeVisible()
+  // The session gateway has no pdf.attach: a PDF goes up like any other file there.
+  const refs = GATEWAY ? '[files: /home/hermes/uploads/notes.txt, /home/hermes/uploads/paper.pdf]' : '[files: /home/hermes/uploads/notes.txt]'
+  await expect(page.getByText(refs).first()).toBeVisible()
   await expect(page.locator('.working')).toHaveCount(0)
   // After the chat reloads from Hermes, the sent file shows as a label, not a raw @file: path.
   const lastUser = page.getByTestId('msg-user').last()
@@ -57,7 +59,7 @@ test('send a text file and a PDF', async ({ page, request }) => {
   const state = await (await request.get('/__mock/state')).json()
   expect(state.attachments.map((a: { kind?: string; filename: string }) => [a.kind, a.filename])).toEqual([
     ['file', 'notes.txt'],
-    ['pdf', 'paper.pdf'],
+    [GATEWAY ? 'file' : 'pdf', 'paper.pdf'],
   ])
 })
 

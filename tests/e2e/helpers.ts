@@ -1,7 +1,11 @@
 import { expect, type Page, type APIRequestContext } from '@playwright/test'
 
+/** MOCK_GATEWAY=1 runs the suite against the mock in session-gateway mode (Hermes's newer dialect). */
+export const GATEWAY = process.env.MOCK_GATEWAY === '1'
+
 export async function resetMock(request: APIRequestContext) {
   await request.post('/__mock/reset')
+  if (GATEWAY) await request.post('/__mock/gateway')
 }
 
 export async function login(page: Page) {

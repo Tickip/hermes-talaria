@@ -17,6 +17,11 @@
  *   "long …"     → streams a long markdown reply with code
  *   anything else → short echo with a code block
  *
+ * Gateway mode (POST /__mock/gateway): behaves like Hermes's newer session gateway
+ * (`dashboard.sessions: gateway`): legacy-only verbs answer -32601, the strict verbs refuse
+ * unknown keys with 4001 invalid_params, approvals and questions arrive as events and are
+ * answered by prompt_id + execution_generation, and chat edits go through session.mutate.
+ *
  * Test hooks (POST): /__mock/reset, /__mock/drop, /__mock/ask, /__mock/stream, /__mock/seed
  */
 import http from 'node:http'
@@ -63,6 +68,7 @@ function reset() {
     failHistory: 0,
     readCostMs: 0,
     approvalModes: {},
+    gateway: false,
   }
   const s = newSession('Welcome to the mock', [
     { role: 'user', text: 'Hi Hermes' },
@@ -157,8 +163,9 @@ function send(ws, frame) {
   if (ws.readyState === 1) ws.send(JSON.stringify(frame) + '\n')
 }
 function emit(s, type, payload) {
+  if (type === 'message.start') s.gen = (s.gen ?? 0) + 1
   if (s.muted) return // test hook: simulate live updates that never reach the client
-  const params = { type, session_id: s.liveId, ...(payload ? { payload } : {}) }
+  const params = { type, session_id: s.liveId, ...(payload ? { payload } : {}), ...(state.gateway ? { execution_generation: s.gen ?? 0 } : {}) }
   for (const ws of s.sockets) send(ws, { jsonrpc: '2.0', method: 'event', params })
 }
 function broadcast(type, payload = {}) {
@@ -174,14 +181,31 @@ function ask(s, method, params) {
     const req = { id, method, params: { session_id: s.liveId, ...params }, resolve }
     s.open.set(id, req)
     s.status = 'waiting'
-    for (const ws of s.sockets) if (ws.serverRequests) send(ws, { jsonrpc: '2.0', id, method, params: req.params })
+    if (state.gateway && SHARED_ASKS.has(method)) {
+      req.gen = s.gen ?? 0
+      emit(s, `${method}.request`, sharedPrompt(req))
+      return
+    }
+    for (const ws of s.sockets) if (ws.serverRequests || state.gateway) send(ws, { jsonrpc: '2.0', id, method, params: req.params })
   })
+}
+
+const SHARED_ASKS = new Set(['approval', 'clarify'])
+/** An approval / clarify the way the session gateway shows it (event payload and snapshot `prompts`). */
+function sharedPrompt(req) {
+  const p = req.params
+  if (req.method === 'approval') {
+    return { kind: 'approval', prompt_id: req.id, execution_generation: req.gen, command: p.command, description: p.description, choices: p.choices ?? ['once', 'deny'] }
+  }
+  const q = p.questions?.[0] ?? {}
+  return { kind: 'clarify', prompt_id: req.id, execution_generation: req.gen, question: q.question, choices: q.choices ?? [], multi_select: !!q.multi_select }
 }
 
 function settle(s, id, result) {
   const req = s.open.get(id)
   if (!req) return false
   s.open.delete(id)
+  if (state.gateway && SHARED_ASKS.has(req.method)) emit(s, `${req.method}.settled`, { prompt_id: id })
   s.status = s.running ? 'working' : 'idle'
   // Like Hermes: an answer is NOT announced to the other devices (only timeouts/interrupts are).
   state.answers.push({ method: req.method, result })
@@ -213,9 +237,22 @@ function snapshot(s, omit = false) {
     running: s.running,
     status: s.status,
     info: { title: s.title, model: s.model, provider: s.provider, reasoning_effort: s.reasoning, yolo: s.yolo, approval_mode: state.approvalModes[s.profile] || 'manual', usage: usageFor(s) },
-    queued: s.queue.length ? { user: s.queue[0] } : null,
-    inflight: s.running ? { assistant: s.inflight, user: s.inflightUser || '', streaming: true } : null,
-    open_requests: [...s.open.values()].map((r) => ({ id: r.id, method: r.method, params: r.params })),
+    ...(state.gateway
+      ? {
+          execution_generation: s.gen ?? 0,
+          revision: s.rev,
+          pending: [
+            ...(s.running ? [{ admission_id: 'adm-run', text: s.inflightUser || '', status: 'started' }] : []),
+            ...s.queue.map((text, i) => ({ admission_id: `adm-${i}`, text, status: 'queued' })),
+          ],
+          prompts: [...s.open.values()].filter((r) => SHARED_ASKS.has(r.method)).map(sharedPrompt),
+          open_requests: [...s.open.values()].filter((r) => !SHARED_ASKS.has(r.method)).map((r) => ({ id: r.id, method: r.method, params: r.params })),
+        }
+      : {
+          queued: s.queue.length ? { user: s.queue[0] } : null,
+          inflight: s.running ? { assistant: s.inflight, user: s.inflightUser || '', streaming: true } : null,
+          open_requests: [...s.open.values()].map((r) => ({ id: r.id, method: r.method, params: r.params })),
+        }),
   }
 }
 
@@ -285,6 +322,7 @@ async function runTurn(s, rawText, { streamOpts } = {}) {
     s.status = 'idle'
     s.inflight = ''
     emit(s, 'message.complete', { text: '', status: 'interrupted' })
+    runQueued(s) // only the session gateway still has a queue here
     return
   }
   while (s.steers.length) {
@@ -298,12 +336,15 @@ async function runTurn(s, rawText, { streamOpts } = {}) {
   s.inflight = ''
   emit(s, 'message.complete', { text: reply, status: 'complete', usage: usageFor(s) })
   broadcast('sessions.changed', {})
-  // Hermes runs queued messages one after another.
-  if (s.queue.length) {
-    const next = s.queue.shift()
-    addMessage(s, { role: 'user', text: next })
-    void runTurn(s, next)
-  }
+  runQueued(s)
+}
+
+/** Hermes runs queued messages one after another (unless a Stop on the session gateway held them). */
+function runQueued(s) {
+  if (!s.queue.length || s.queueHeld) return
+  const next = s.queue.shift()
+  addMessage(s, { role: 'user', text: next })
+  void runTurn(s, next)
 }
 
 function longReply(paragraphs) {
@@ -570,7 +611,159 @@ function rpcError(code, message) {
   return e
 }
 
+// ── session gateway dialect ─────────────────────────────────────────────
+/** Legacy-only verbs the session gateway doesn't serve. */
+const GATEWAY_MISSING = new Set(['client.capabilities', 'gateway.ping', 'session.activate', 'session.branch', 'agents.list', 'pdf.attach', 'session.usage'])
+/** Closed key sets: [required, optional]. Anything else is 4001 invalid_params. */
+const GATEWAY_KEYS = {
+  'session.resume': [[], ['session_id', 'title', 'latest', 'workspace', 'source', 'editor', 'api_key', 'defer_history', 'omit_messages', 'cols', 'display_projection', 'profile']],
+  'session.interrupt': [['session_id', 'execution_generation'], ['hold_queue', 'profile']],
+  'session.steer': [['session_id', 'execution_generation', 'text'], ['voice_aside', 'attachments', 'profile']],
+  'prompt.submit': [['session_id', 'text'], ['submission_id', 'input_id', 'queued', 'interrupt_admission_id', 'attachments', 'finite', 'unattended', 'surface', 'display_kind', 'title_preview', 'api_text', 'model_override', 'clarify_batch', 'profile']],
+  'approval.respond': [['session_id', 'execution_generation', 'prompt_id', 'choice'], ['profile']],
+  'clarify.respond': [['session_id', 'execution_generation', 'prompt_id', 'answer'], ['profile']],
+  'session.events.since': [['session_id'], ['last_sequence', 'last_seen', 'replay_epoch', 'profile']],
+  'session.stats': [['session_id'], ['profile']],
+  'session.mutate': [['session_id', 'request_id', 'expected_revision', 'operation', 'payload'], ['expected_generation', 'profile']],
+  'process.stop': [['session_id'], ['profile']],
+  'session.active_list': [[], ['profile', 'current_session_id']],
+  'image.attach_bytes': [[], ['session_id', 'profile', 'content_base64', 'data', 'filename', 'ext']],
+  'file.attach': [[], ['session_id', 'profile', 'path', 'data_url', 'name', 'staged_upload']],
+  'ping': [[], []],
+}
+function gatewayProblems(method, params) {
+  const spec = GATEWAY_KEYS[method]
+  if (!spec) return null
+  const [req, opt] = spec
+  const allowed = new Set([...req, ...opt])
+  const problems = [
+    ...Object.keys(params).filter((k) => !allowed.has(k)).map((k) => ({ field: k, problem: 'extra_forbidden' })),
+    ...req.filter((k) => params[k] === undefined).map((k) => ({ field: k, problem: 'missing' })),
+  ]
+  return problems.length ? problems : null
+}
+function gatewaySession(p) {
+  const s = state.live.get(p.session_id)
+  if (!s) throw rpcError(4001, 'not_found')
+  return s
+}
+function checkGeneration(s, p) {
+  if (p.execution_generation !== (s.gen ?? 0)) throw rpcError(4001, 'stale_execution_generation')
+}
+const gatewayMethods = {
+  ping: () => ({ pong: true }),
+  'prompt.submit': (ws, p) => {
+    const s = gatewaySession(p)
+    if (s.queueHeld && !s.running) {
+      // A send after a held Stop releases the queue: the held messages run first, then this one.
+      s.queueHeld = false
+      s.queue.push(String(p.text ?? ''))
+      const next = s.queue.shift()
+      addMessage(s, { role: 'user', text: next })
+      void runTurn(s, next)
+      return { status: 'queued' }
+    }
+    return methods['prompt.submit'](ws, { session_id: p.session_id, text: p.text, ...(p.queued ? { queued: true } : {}) })
+  },
+  'session.interrupt': (ws, p) => {
+    const s = gatewaySession(p)
+    checkGeneration(s, p)
+    // The gateway keeps the queue: it runs next, or waits for the next send when held (a person's Stop).
+    const queue = s.queue
+    if (p.hold_queue) s.queueHeld = true
+    methods['session.interrupt'](ws, { session_id: p.session_id })
+    s.queue = queue
+    return { ref: { session_id: s.liveId }, execution_generation: s.gen ?? 0, execution_state: s.running ? 'running' : 'idle', revision: s.rev }
+  },
+  'session.steer': (ws, p) => {
+    const s = gatewaySession(p)
+    checkGeneration(s, p)
+    const r = methods['session.steer'](ws, { session_id: p.session_id, text: p.text })
+    return { ...r, execution_generation: s.gen ?? 0, authority_epoch: 1 }
+  },
+  'approval.respond': (ws, p) => {
+    const s = gatewaySession(p)
+    const req = s.open.get(p.prompt_id)
+    if (!req) return { status: 'already_resolved', prompt_id: p.prompt_id }
+    if (req.gen !== p.execution_generation) throw rpcError(4001, 'stale_execution_generation')
+    if (!(req.params.choices ?? []).includes(p.choice)) throw rpcError(4001, 'invalid_params')
+    settle(s, p.prompt_id, { choice: p.choice })
+    return { status: 'resolved', prompt_id: p.prompt_id }
+  },
+  'clarify.respond': (ws, p) => {
+    const s = gatewaySession(p)
+    const req = s.open.get(p.prompt_id)
+    if (!req) return { status: 'already_resolved', prompt_id: p.prompt_id }
+    if (req.gen !== p.execution_generation) throw rpcError(4001, 'stale_execution_generation')
+    const qid = req.params.questions?.[0]?.qid ?? 'q1'
+    settle(s, p.prompt_id, { answers: { [qid]: p.answer } })
+    return { status: 'resolved', prompt_id: p.prompt_id }
+  },
+  'session.stats': (ws, p) => {
+    const u = usageFor(gatewaySession(p))
+    return {
+      input_tokens: u.input, output_tokens: u.output, cache_read_tokens: 0, cache_write_tokens: 0, prompt_tokens: u.prompt,
+      completion_tokens: u.completion, total_tokens: u.total, reasoning_tokens: u.reasoning, api_calls: u.calls,
+      last_prompt_tokens: u.context_used, context_tokens: u.context_used, context_length: u.context_max, compression_count: 0,
+      avg_latency_s: u.avg_latency_s, tokens_per_s: u.avg_tps, last_turn_tokens: 0,
+    }
+  },
+  'process.stop': (ws, p) => {
+    const s = gatewaySession(p)
+    let killed = 0
+    for (const x of state.procs.values()) if (x.status === 'running' && x.sessionKey === s.storedId) { finishProc(x, -15, 'killed'); killed++ }
+    return { killed, delegations: [] }
+  },
+  'session.mutate': (ws, p) => {
+    const s = gatewaySession(p)
+    if (p.expected_revision !== s.rev) throw rpcError(4001, 'revision_conflict')
+    if (p.operation !== 'rename' && p.expected_generation !== (s.gen ?? 0)) throw rpcError(4001, 'stale_execution_generation')
+    const pl = p.payload ?? {}
+    let extra = {}
+    if (p.operation === 'rewind') {
+      if (s.running) throw rpcError(4001, 'session_busy')
+      const idx = s.messages.findIndex((m) => m.row_id === pl.target_message_id)
+      if (idx < 0 || s.messages[idx].role !== 'user') throw rpcError(4001, 'invalid_params')
+      s.messages.splice(idx)
+      state.truncations = (state.truncations || 0) + 1
+    } else if (p.operation === 'model') {
+      if (!pl.model) throw rpcError(4001, 'invalid_params')
+      s.model = pl.model
+      if (pl.provider) s.provider = pl.provider
+      emit(s, 'session.info', { model: s.model, provider: s.provider, reasoning_effort: s.reasoning })
+    } else if (p.operation === 'branch') {
+      let rows = s.messages.filter((m) => (m.role === 'user' || m.role === 'assistant') && String(m.text || '').trim())
+      if (pl.through_message_id) rows = rows.filter((m) => m.row_id <= pl.through_message_id)
+      const title = pl.title || `${s.title || 'Chat'} (branch)`
+      const b = newSession(title, rows.map((m) => ({ role: m.role, text: m.text })), s.profile)
+      broadcast('sessions.changed', {})
+      extra = { branched_session_id: b.storedId, title }
+    } else throw rpcError(4001, 'invalid_params')
+    s.rev += 1
+    return { session_id: s.liveId, operation: p.operation, revision: s.rev, execution_generation: s.gen ?? 0, ...extra }
+  },
+}
+
+function onGatewayFrame(ws, frame) {
+  const params = frame.params ?? {}
+  const reply = (body) => send(ws, { jsonrpc: '2.0', id: frame.id, ...body })
+  if (GATEWAY_MISSING.has(frame.method)) {
+    return reply({ error: { code: -32601, message: `unknown method: ${frame.method} — not available on this Hermes backend`, data: { reason: 'unknown_method' } } })
+  }
+  const problems = gatewayProblems(frame.method, params)
+  if (problems && process.env.MOCK_LOG) logRejection(frame.method, problems)
+  if (problems) return reply({ error: { code: 4001, message: 'invalid_params', data: { reason: 'invalid_params', fields: problems } } })
+  const fn = gatewayMethods[frame.method] ?? methods[frame.method]
+  if (!fn) return reply({ error: { code: -32601, message: `unknown method: ${frame.method}`, data: { reason: 'unknown_method' } } })
+  try {
+    reply({ result: fn(ws, params) })
+  } catch (e) {
+    reply({ error: { code: e.code ?? -32603, message: e.message } })
+  }
+}
+
 function onFrame(ws, frame) {
+  if (state.gateway && frame.method && frame.id !== undefined) return onGatewayFrame(ws, frame)
   if (frame.method === 'gateway.ping') return send(ws, { jsonrpc: '2.0', id: frame.id, result: { ok: true } })
   if (frame.method && frame.id !== undefined) {
     const fn = methods[frame.method]
@@ -632,6 +825,9 @@ const server = http.createServer(async (req, res) => {
     const q = Object.fromEntries(url.searchParams)
     const findSession = () => state.sessions.get(q.session) ?? [...state.sessions.values()].find((s) => s.title === q.title)
     switch (path) {
+      case '/__mock/gateway':
+        state.gateway = true
+        return json(res, 200, { ok: true })
       case '/__mock/reset':
         for (const ws of state.sockets) ws.terminate()
         reset()
@@ -1147,7 +1343,7 @@ server.on('upgrade', (req, socket, head) => {
         } catch {
           continue
         }
-        const immediate = frame.method === 'gateway.ping' || (typeof frame.id === 'string' && !frame.method)
+        const immediate = frame.method === 'gateway.ping' || frame.method === 'ping' || (typeof frame.id === 'string' && !frame.method)
         if (immediate) {
           onFrame(ws, frame)
           continue
@@ -1173,3 +1369,6 @@ reset()
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`mock Hermes on http://127.0.0.1:${PORT}/  (login hermes / hermes)${APP_DIR ? '' : '  — app not built yet'}`)
 })
+function logRejection(method, problems) {
+  import('node:fs').then((fs) => fs.appendFileSync(process.env.MOCK_LOG, `${method} ${JSON.stringify(problems)}\n`))
+}

@@ -1,7 +1,7 @@
 {
   "name": "hermes-talaria",
   "private": true,
-  "version": "0.21.0",
+  "version": "0.22.0",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -10,7 +10,8 @@
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "test": "vitest run",
     "e2e": "playwright test",
-    "mock": "node mock/server.mjs"
+    "mock": "node mock/server.mjs",
+    "e2e:gateway": "MOCK_GATEWAY=1 playwright test"
   },
   "dependencies": {
     "dompurify": "3.4.17",

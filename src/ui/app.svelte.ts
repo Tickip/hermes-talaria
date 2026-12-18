@@ -20,7 +20,8 @@ import {
   type AuthProvider,
 } from '../core/api'
 import { silentCheckInterval } from '../core/pacing'
-import { Gateway, RpcError, type ConnectionState, type GatewayEvent, type ServerRequest } from '../core/rpc'
+import { usageFromStats } from '../core/gateway'
+import { Gateway, RpcError, isUnknownMethod, type ConnectionState, type GatewayEvent, type ServerRequest } from '../core/rpc'
 import {
   addUserMessage,
   applyEvent,
@@ -40,6 +41,8 @@ import {
 import {
   promptFromPendingApproval,
   promptFromRequest,
+  promptFromShared,
+  clarifyAnswerText,
   upsertPrompt,
   type Prompt,
 } from '../core/prompts'
@@ -137,6 +140,10 @@ export interface ChatState {
   needsSync: boolean
   /** Last time anything arrived from Hermes for this chat (ms); for "no update for 6 min". */
   lastEventAt: number
+  /** Session gateway: number of the latest turn (stop and steer must quote it); null = not known. */
+  generation: number | null
+  /** Session gateway: the chat's edit counter (edits must quote it); null = not known. */
+  revision: number | null
 }
 
 export interface ChatInfo {
@@ -189,6 +196,13 @@ interface JoinResult {
   open_requests?: { id: string; method: string; params: Record<string, unknown> }[] | null
   pending_approval?: Record<string, unknown> | null
   queued?: { user?: string } | null
+  /** Session gateway: the running turn's number and the chat's edit counter. */
+  execution_generation?: number
+  revision?: number
+  /** Session gateway: approvals and questions still waiting. */
+  prompts?: Record<string, unknown>[] | null
+  /** Session gateway: the running turn's prompt (status started) and those queued behind it. */
+  pending?: { text?: string; status?: string; display_kind?: string | null }[] | null
 }
 
 const SETTINGS_KEY = 'talaria.settings'
@@ -291,6 +305,15 @@ function isGoneError(e: unknown): boolean {
   const err = e as { code?: number; message?: string }
   return err?.code === 4007 || /not found|no longer live/i.test(err?.message ?? '')
 }
+
+/** Session gateway prompts in one state: `queued` (held for after this turn) or `started` (running). */
+function gatewayPrompts(res: JoinResult, status: 'queued' | 'started'): string {
+  return (res.pending ?? [])
+    .filter((a) => a.display_kind !== 'hidden' && a.status === status && typeof a.text === 'string' && a.text.trim())
+    .map((a) => a.text!)
+    .join('\n\n')
+}
+const gatewayQueued = (res: JoinResult) => gatewayPrompts(res, 'queued')
 
 export class AppState {
   auth = $state<'checking' | 'signed-in' | 'signed-out' | 'error'>('checking')
@@ -482,8 +505,7 @@ export class AppState {
   processesSupported = $state(true)
 
   private noteProcessError(e: unknown) {
-    const code = (e as { code?: number })?.code
-    if (code === -32601 || /unknown method|method not found/i.test((e as Error)?.message ?? '')) this.processesSupported = false
+    if (isUnknownMethod(e) || /unknown method|method not found/i.test((e as Error)?.message ?? '')) this.processesSupported = false
   }
 
   /** Background processes of a running chat (the open one by default). */
@@ -542,6 +564,7 @@ export class AppState {
     }
     let other: BgProcess[] = []
     try {
+      if (this.gw.canonical) return { chats, other } // no cross-chat list on the session gateway
       const res = await this.gw.request<{ processes?: { session_id: string; command: string; status: string; uptime?: number }[] }>('agents.list', {}, 15_000)
       other = (res.processes ?? [])
         .filter((p) => !owned.has(p.session_id))
@@ -562,9 +585,21 @@ export class AppState {
 
   /** Stop every background process Hermes is running, in every chat. */
   async stopAllProcesses(): Promise<number> {
-    const res = await this.gw.request<{ killed?: number }>('process.stop', {}, 30_000)
+    let killed = 0
+    if (this.gw.canonical) {
+      // The session gateway stops one chat's processes at a time.
+      for (const l of Object.values(this.live)) {
+        try {
+          killed += (await this.gw.request<{ killed?: number }>('process.stop', { session_id: l.id }, 30_000)).killed ?? 0
+        } catch {
+          /* closed meanwhile */
+        }
+      }
+    } else {
+      killed = (await this.gw.request<{ killed?: number }>('process.stop', {}, 30_000)).killed ?? 0
+    }
     void this.refreshChatProcs()
-    return res.killed ?? 0
+    return killed
   }
 
   // ── share to Talaria (Android app) ─────────────────────────────────
@@ -654,8 +689,7 @@ export class AppState {
     for (const l of Object.values(this.live)) {
       if (l.id === this.chat?.liveId) continue
       try {
-        const u = await this.gw.request<Record<string, unknown>>('session.usage', { session_id: l.id }, 10_000)
-        this.noteUsage(l.sessionKey, u)
+        this.noteUsage(l.sessionKey, await this.usageOf(l.id, 10_000))
       } catch {
         /* closed meanwhile */
       }
@@ -731,9 +765,15 @@ export class AppState {
   async chatUsage(): Promise<ChatUsage | null> {
     const chat = this.chat
     if (!chat?.liveId || this.conn !== 'open') return null
-    const u = await this.gw.request<ChatUsage>('session.usage', { session_id: chat.liveId }, 20_000)
+    const u = await this.usageOf(chat.liveId, 20_000)
     this.noteUsage(chat.storedId, u)
     return u
+  }
+
+  /** A chat's token use: `session.usage`, or `session.stats` on the session gateway (same numbers, other names). */
+  private async usageOf(sessionId: string, timeoutMs: number): Promise<ChatUsage> {
+    if (!this.gw.canonical) return this.gw.request<ChatUsage>('session.usage', { session_id: sessionId }, timeoutMs)
+    return usageFromStats(await this.gw.request<Record<string, unknown>>('session.stats', { session_id: sessionId }, timeoutMs))
   }
 
   /** Throw away what is on screen and load the chat from Hermes again (same as opening another chat and coming back). */
@@ -768,6 +808,8 @@ export class AppState {
       runningProcs: 0,
       waitingJobs: [],
       lastEventAt: Date.now(),
+      generation: null,
+      revision: null,
     }
     if (storedId && this.conn === 'open') void this.join(false)
   }
@@ -1059,7 +1101,7 @@ export class AppState {
       const timeout = full ? 120_000 : 30_000
       let res: JoinResult
       let activated: JoinResult | null = null
-      if (live) {
+      if (live && !this.gw.canonical) {
         try {
           activated = await this.gw.request<JoinResult>('session.activate', { session_id: live.id, omit_messages: !full }, timeout)
         } catch (e) {
@@ -1074,7 +1116,12 @@ export class AppState {
         res = await this.gw.request<JoinResult>(
           'session.resume',
           // inline_images=false: pictures arrive as "[image]" instead of re-sending every stored photo.
-          this.scoped({ session_id: chat.storedId, omit_messages: !full, inline_images: false }),
+          // The session gateway refuses unknown keys and never inlines pictures anyway.
+          this.scoped(
+            this.gw.canonical
+              ? { session_id: chat.storedId, omit_messages: !full }
+              : { session_id: chat.storedId, omit_messages: !full, inline_images: false },
+          ),
           timeout,
         )
       } else return
@@ -1104,6 +1151,8 @@ export class AppState {
 
   private applySnapshot(chat: ChatState, res: JoinResult, full = true) {
     chat.liveId = res.session_id
+    if (typeof res.execution_generation === 'number') chat.generation = res.execution_generation
+    if (typeof res.revision === 'number') chat.revision = res.revision
     if (res.stored_session_id && !chat.storedId) chat.storedId = res.stored_session_id
     if (res.info?.title) chat.title = res.info.title
     if (res.info) this.applyInfo(chat, res.info)
@@ -1140,7 +1189,7 @@ export class AppState {
     if (!running) t.status = ''
 
     // A message Hermes is holding to run after this turn.
-    const queuedText = res.queued?.user ?? ''
+    const queuedText = res.queued?.user ?? gatewayQueued(res)
     if (queuedText && !chat.queued.includes(queuedText)) chat.queued = [queuedText]
     if (!queuedText && !running) chat.queued = []
 
@@ -1149,12 +1198,16 @@ export class AppState {
 
   private applyAsks(res: JoinResult) {
     // The snapshot is authoritative: asks answered elsewhere while we were away disappear.
-    let prompts = res.open_requests
+    let prompts = res.open_requests || res.prompts
       ? this.prompts.filter((p) => p.sessionId !== res.session_id)
       : this.prompts.filter((p) => !(p.sessionId === res.session_id && p.kind === 'approval' && p.legacy))
     const open = res.open_requests ?? []
     for (const r of open) {
       const prompt = promptFromRequest({ id: r.id, method: r.method, params: { session_id: res.session_id, ...r.params } })
+      if (prompt) prompts = upsertPrompt(prompts, prompt)
+    }
+    for (const r of res.prompts ?? []) {
+      const prompt = promptFromShared(res.session_id, r)
       if (prompt) prompts = upsertPrompt(prompts, prompt)
     }
     if (!open.some((r) => r.method === 'approval') && res.pending_approval) {
@@ -1211,7 +1264,7 @@ export class AppState {
     const running = !!res.running
     if (running) {
       // A turn started on another device: show its prompt (Hermes sends no user text with message.start).
-      const user = stripRestated(res.inflight?.user ?? '').text.trim()
+      const user = stripRestated(res.inflight?.user ?? gatewayPrompts(res, 'started')).text.trim()
       // The turn's own prompt, not a correction sent during it (corrections belong to the running turn).
       const lastUser = t.items[lastUserIndex(t.items)]
       if (user && (!lastUser || lastUser.kind !== 'user' || lastUser.text.trim() !== user)) {
@@ -1235,7 +1288,7 @@ export class AppState {
       }
       t.running = true
     }
-    const queuedText = res.queued?.user ?? ''
+    const queuedText = res.queued?.user ?? gatewayQueued(res)
     if (queuedText && !chat.queued.includes(queuedText)) chat.queued = [queuedText]
     if (!queuedText && !running) chat.queued = []
     this.applyAsks(res)
@@ -1268,7 +1321,18 @@ export class AppState {
 
   private onEvent(ev: GatewayEvent) {
     const p = (ev.payload ?? {}) as Record<string, unknown>
+    this.noteGeneration(ev, p)
     switch (ev.type) {
+      case 'approval.request':
+      case 'clarify.request': {
+        const prompt = promptFromShared(ev.session_id ?? '', p)
+        if (prompt) this.addPrompt(prompt)
+        return
+      }
+      case 'approval.settled':
+      case 'clarify.settled':
+        this.dropPrompts((x) => x.id !== p.prompt_id)
+        return
       case 'request.cancel':
         this.prompts = this.prompts.filter((x) => x.id !== p.id)
         return
@@ -1372,9 +1436,21 @@ export class AppState {
     }
   }
 
+  /** The session gateway stamps each turn's events with its number; controls must quote it. */
+  private noteGeneration(ev: GatewayEvent, p: Record<string, unknown>) {
+    const chat = this.chat
+    if (!chat || !ev.session_id || ev.session_id !== chat.liveId) return
+    const raw = (ev as unknown as Record<string, unknown>).execution_generation ?? p.execution_generation
+    if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw > (chat.generation ?? -1)) chat.generation = raw
+  }
+
   private onServerRequest(req: ServerRequest) {
     const prompt = promptFromRequest(req)
     if (!prompt) return // not ours to answer (desktop-window bridges); another client will
+    this.addPrompt(prompt)
+  }
+
+  private addPrompt(prompt: Prompt) {
     if (!this.promptSeenAt.has(prompt.id)) this.promptSeenAt.set(prompt.id, Date.now())
     this.prompts = upsertPrompt(this.prompts, prompt)
     try {
@@ -1389,7 +1465,18 @@ export class AppState {
 
   answer(prompt: Prompt, result: Record<string, unknown>) {
     try {
-      if (prompt.kind === 'approval' && prompt.legacy) {
+      if ((prompt.kind === 'approval' || prompt.kind === 'clarify') && prompt.generation !== undefined) {
+        // Session gateway: answered by its own verb, quoting the turn it belongs to.
+        const base = { session_id: prompt.sessionId, execution_generation: prompt.generation, prompt_id: prompt.id }
+        const req =
+          prompt.kind === 'approval'
+            ? this.gw.request('approval.respond', { ...base, choice: String(result.choice ?? 'deny') })
+            : this.gw.request('clarify.respond', {
+                ...base,
+                answer: result.outcome === 'submitted' ? clarifyAnswerText(prompt, (result.answers ?? {}) as Record<string, string>) : '',
+              })
+        void req.catch((e) => this.flash((e as Error).message))
+      } else if (prompt.kind === 'approval' && prompt.legacy) {
         void this.gw
           .request('approval.respond', { session_id: prompt.sessionId, choice: result.choice })
           .catch((e) => this.flash((e as Error).message))
@@ -1427,7 +1514,7 @@ export class AppState {
           session_id: sid, content_base64: f.base64, filename: f.name,
         }, 120_000)
         if (r && r.attached === false) throw new Error(r.message || `Could not attach ${f.name}`)
-      } else if (f.kind === 'pdf') {
+      } else if (f.kind === 'pdf' && !this.gw.canonical) {
         const r = await this.gw.request<{ attached?: boolean }>('pdf.attach', {
           session_id: sid, content_base64: f.base64, filename: f.name,
         }, 180_000)
@@ -1441,8 +1528,9 @@ export class AppState {
       }
     }
     const submitted = [...refs, body].filter((t) => t.trim()).join('\n\n')
-    // While Hermes is busy, a normal send is queued to run after the current turn.
-    if (chat.transcript.running) {
+    // While Hermes is busy, a normal send is queued to run after the current turn. On the session
+    // gateway, messages held by a Stop run before this one, so it joins them in the queue.
+    if (chat.transcript.running || (this.gw.canonical && chat.queued.length > 0)) {
       await this.queuePrompt(chat, sid, submitted, body)
       return
     }
@@ -1609,6 +1697,55 @@ export class AppState {
     return chat.liveId
   }
 
+  // ── session gateway controls ───────────────────────────────────────
+
+  /** The turn number the session gateway wants on stop and steer (nothing on the older server). */
+  private generationOf(chat: ChatState): Record<string, number> {
+    return this.gw.canonical && chat.generation !== null ? { execution_generation: chat.generation } : {}
+  }
+
+  /** Like generationOf, but asks Hermes first when this view never learned the number. */
+  private async freshGenerationOf(chat: ChatState): Promise<Record<string, number>> {
+    if (this.gw.canonical && chat.generation === null && chat.liveId) await this.readCas(chat, chat.liveId)
+    return this.generationOf(chat)
+  }
+
+  /** The chat's current edit counter and turn number, read fresh (a light resume). */
+  private async readCas(chat: ChatState, sid: string) {
+    const snap = await this.gw.request<JoinResult>('session.resume', this.scoped({ session_id: sid, omit_messages: true }), 30_000)
+    if (typeof snap.execution_generation === 'number') chat.generation = snap.execution_generation
+    if (typeof snap.revision === 'number') chat.revision = snap.revision
+    if (typeof snap.revision !== 'number' || typeof snap.execution_generation !== 'number') {
+      throw new Error('Hermes did not say which version of this chat it has. Try again.')
+    }
+    return { revision: snap.revision, generation: snap.execution_generation }
+  }
+
+  /** One `session.mutate` (rewind, model, branch…), fenced on the chat as Hermes has it right now. */
+  private async mutate(chat: ChatState, sid: string, operation: string, payload: Record<string, unknown>) {
+    const { revision, generation } = await this.readCas(chat, sid)
+    const res = await this.gw.request<Record<string, unknown>>(
+      'session.mutate',
+      { session_id: sid, request_id: uuid(), expected_revision: revision, expected_generation: generation, operation, payload },
+      120_000,
+    )
+    if (typeof res.revision === 'number') chat.revision = res.revision
+    return res
+  }
+
+  /** Branch on the session gateway: it copies up to a saved message, so find that message's row. */
+  private async branchOnGateway(chat: ChatState, sid: string, count: number) {
+    const history = await this.gw.request<{ messages: HistoryMessage[] }>('session.history', { session_id: sid }, 120_000)
+    const rows = (history.messages ?? []).filter((m) => (m.role === 'user' || m.role === 'assistant') && (m.text ?? '').trim())
+    const through = rows[Math.min(count, rows.length) - 1]?.row_id
+    const res = await this.mutate(chat, sid, 'branch', typeof through === 'number' && through > 0 ? { through_message_id: through } : {})
+    const id = String(res.branched_session_id ?? '')
+    if (!id) throw new Error('Hermes did not say where the branch went')
+    this.scheduleSessionsRefresh()
+    this.navigate(`#/s/${encodeURIComponent(id)}`)
+    this.flash(`Branched into ${res.title ? `"${String(res.title)}"` : 'a new chat'}. The original is unchanged.`)
+  }
+
   private applyInfo(chat: ChatState, info: Record<string, unknown>) {
     const str = (v: unknown) => (typeof v === 'string' ? v : '')
     if (str(info.model)) chat.info.model = str(info.model)
@@ -1648,13 +1785,19 @@ export class AppState {
     this.lastChatEventAt = Date.now()
     this.editing = null
     try {
-      await this.gw.request('prompt.submit', {
-        session_id: sid,
-        text: body,
-        truncate_before_row_id: last.row_id,
-        confirm_truncate: true,
-        ...(ordinal === 0 ? { confirm_empty_truncate: true } : {}),
-      })
+      if (this.gw.canonical) {
+        // The session gateway rewinds as its own step, then takes the new text as a normal prompt.
+        await this.mutate(chat, sid, 'rewind', { target_message_id: last.row_id })
+        await this.gw.request('prompt.submit', { session_id: sid, text: body })
+      } else {
+        await this.gw.request('prompt.submit', {
+          session_id: sid,
+          text: body,
+          truncate_before_row_id: last.row_id,
+          confirm_truncate: true,
+          ...(ordinal === 0 ? { confirm_empty_truncate: true } : {}),
+        })
+      }
     } catch (e) {
       chat.transcript.running = false
       chat.transcript.items.push({ kind: 'notice', id: `err-${Date.now()}`, text: (e as Error).message, level: 'error' })
@@ -1669,7 +1812,7 @@ export class AppState {
     const chat = this.chat
     const body = text.trim()
     if (!chat?.liveId || !body) return
-    const res = await this.gw.request<{ status: string; text?: string }>('session.steer', { session_id: chat.liveId, text: body })
+    const res = await this.gw.request<{ status: string; text?: string }>('session.steer', { session_id: chat.liveId, text: body, ...this.generationOf(chat) })
     if (res.status === 'rejected') throw new Error("Hermes couldn't take that mid-turn. Send it again when it finishes.")
     addUserMessage(chat.transcript, body, undefined, true)
     this.lastChatEventAt = Date.now()
@@ -1698,6 +1841,14 @@ export class AppState {
     const chat = this.chat
     if (!chat) return
     const sid = await this.ensureLive(chat)
+    if (this.gw.canonical) {
+      // The session gateway switches models as a chat edit, not a setting.
+      await this.mutate(chat, sid, 'model', { model: choice.model, provider: choice.provider })
+      chat.info.model = choice.model
+      chat.info.provider = choice.provider
+      this.flash(`Model: ${choice.model}`)
+      return
+    }
     const value = `${choice.model} --provider ${choice.provider} --session`
     let res = await this.gw.request<{ confirm_required?: boolean; confirm_message?: string; deferred?: boolean; warning?: string }>(
       'config.set',
@@ -1766,6 +1917,10 @@ export class AppState {
     const counted = (i: (typeof items)[number]) =>
       i.kind === 'user' || (i.kind === 'assistant' && !!i.text.trim()) || (i.kind === 'notice' && !!i.compacted)
     const count = items.slice(0, at + 1).filter(counted).length
+    if (this.gw.canonical) {
+      await this.branchOnGateway(chat, chat.liveId, count)
+      return
+    }
     const res = await this.gw.request<{ stored_session_id: string; title?: string; messages?: { role: string; text?: string }[] }>(
       'session.branch',
       { session_id: chat.liveId, count, idempotency_key: uuid() },
@@ -1801,6 +1956,11 @@ export class AppState {
     const chat = this.chat
     if (!chat?.liveId || !chat.queued.length) return
     const text = chat.queued.join('\n\n')
+    if (this.gw.canonical) {
+      // The session gateway keeps the queue through a stop and runs it next: stopping is enough.
+      await this.gw.request('session.interrupt', { session_id: chat.liveId, ...(await this.freshGenerationOf(chat)) })
+      return
+    }
     await this.gw.request('session.interrupt', { session_id: chat.liveId })
     chat.queued = []
     const until = Date.now() + 15_000
@@ -1817,10 +1977,20 @@ export class AppState {
   }
 
   async interrupt() {
-    const sid = this.chat?.liveId
-    if (!sid) return
+    const chat = this.chat
+    const sid = chat?.liveId
+    if (!chat || !sid) return
+    const stop = async () =>
+      this.gw.request('session.interrupt', { session_id: sid, ...(await this.freshGenerationOf(chat)), ...(this.gw.canonical ? { hold_queue: true } : {}) })
     try {
-      await this.gw.request('session.interrupt', { session_id: sid })
+      try {
+        await stop()
+      } catch (e) {
+        // Our turn number was behind (a turn started elsewhere): read it fresh and try once more.
+        if (!this.gw.canonical || !(e instanceof RpcError) || e.code !== 4001) throw e
+        await this.readCas(chat, sid)
+        await stop()
+      }
     } catch (e) {
       this.flash((e as Error).message)
     }
